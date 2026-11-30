@@ -690,6 +690,7 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
                     );
                   },
                   report: submitContentReport,
+                  notifyBlock: notifyBlock,
                   checkModeration: (keys, senders) => api('moderation/chat', {
                     'keys': keys,
                     'senders': senders,

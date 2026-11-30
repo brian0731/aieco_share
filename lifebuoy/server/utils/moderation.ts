@@ -21,6 +21,7 @@ type Report = {
   target_key: string
   target_id: string
   target_community_id: string | null
+  chat_sender_key: string | null
   state: 'pending' | 'dismissed' | 'removed'
 }
 
@@ -53,10 +54,10 @@ function listingScope(actor: Actor) {
   return [...new Set([...hongKongDistrictIds, 'demo', actor.community_id])]
 }
 
-async function listingEvidence(db: Db, actor: Actor, kind: 'post' | 'item', input: Input) {
+async function listingEvidence(db: Db, actor: Actor | null, kind: 'post' | 'item', input: Input) {
   const id = uuid(input.target_id)
   const community = boundedText(input.community_id, 36, 'invalid_district')
-  if (!listingScope(actor).includes(community)) fail(404, 'content_not_found')
+  if (!(actor ? listingScope(actor) : [...hongKongDistrictIds, 'demo']).includes(community)) fail(404, 'content_not_found')
   const table = kind === 'post' ? 'help_posts' : 'items'
   const owner = kind === 'post' ? 'author_id' : 'owner_id'
   const [listing] = await rows<{ member_id: string, name: string, content: string }>(db, `SELECT
@@ -65,7 +66,7 @@ async function listingEvidence(db: Db, actor: Actor, kind: 'post' | 'item', inpu
     WHERE l.community_id=? AND l.id=? AND l.withdrawn=FALSE
     ${kind === 'item' ? 'AND l.exchanged=0' : ''} FOR UPDATE`, [community, id])
   if (!listing) fail(404, 'content_not_found')
-  if (actor.id === listing.member_id) fail(400, 'cannot_report_self')
+  if (actor?.id === listing.member_id) fail(400, 'cannot_report_self')
   return { id, community, name: listing.name, content: listing.content, key: fingerprint(community, id) }
 }
 
@@ -77,7 +78,7 @@ function chatEvidence(input: Input) {
   return { id, community: null, name, content, key: chatFingerprint(id, sender, content), senderKey: chatSenderKey(sender) }
 }
 
-export async function reportContent(db: PoolConnection, actor: Actor, input: Input) {
+export async function reportContent(db: PoolConnection, actor: Actor | null, input: Input) {
   const { kind } = input
   if (kind !== 'post' && kind !== 'item' && kind !== 'chat') fail(400, 'invalid_report_kind')
   const reason = boundedText(input.reason, 500, 'reason_required')
@@ -90,13 +91,13 @@ export async function reportContent(db: PoolConnection, actor: Actor, input: Inp
     if ((sender && sender.member_id === null) || (await removedChatKeys(db, [evidence.key])).length) return { ok: true }
   }
   // Use the original district to deduplicate after the reporter changes districts.
-  const [member] = await rows<{ origin: string }>(db, 'SELECT COALESCE(origin_community_id, community_id) AS origin FROM members WHERE community_id=? AND id=?',
-    [actor.community_id, actor.id])
-  if (!member) fail(401, 'invalid_token')
+  const [member] = actor ? await rows<{ origin: string }>(db, 'SELECT COALESCE(origin_community_id, community_id) AS origin FROM members WHERE community_id=? AND id=?',
+    [actor.community_id, actor.id]) : []
+  if (actor && !member) fail(401, 'invalid_token')
   await db.execute(`INSERT INTO content_reports
     (id,kind,target_key,target_id,target_community_id,target_name,content,reporter_community_id,reporter_id,reason,chat_sender_key)
     VALUES (?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=id`,
-  [randomUUID(), kind, evidence.key, evidence.id, evidence.community, evidence.name, evidence.content, member.origin, actor.id, reason, senderKey])
+  [randomUUID(), kind, evidence.key, evidence.id, evidence.community, evidence.name, evidence.content, member?.origin ?? 'guest', actor?.id ?? 'guest', reason, senderKey])
   return { ok: true }
 }
 
@@ -113,24 +114,37 @@ export async function reportQueue(db: Db, actor: Actor) {
 
 export async function resolveReport(db: PoolConnection, actor: Actor, id: string, input: Input) {
   const { outcome } = input
-  if (outcome !== 'dismissed' && outcome !== 'removed') fail(400, 'invalid_report_outcome')
+  if (outcome !== 'dismissed' && outcome !== 'removed' && outcome !== 'ejected') fail(400, 'invalid_report_outcome')
   const reason = boundedText(input.reason, 500, 'reason_required')
   const [report] = await rows<Report>(db, 'SELECT * FROM content_reports WHERE id=? FOR UPDATE', [uuid(id)])
   if (!report || (report.target_community_id && !listingScope(actor).includes(report.target_community_id))) fail(404, 'report_not_found')
   if (report.state === outcome) return { ok: true }
-  if (report.state !== 'pending') fail(409, 'invalid_transition')
-  if (outcome === 'removed' && report.kind !== 'chat') {
+  if (report.state !== 'pending' && !(outcome === 'ejected' && report.state === 'removed')) fail(409, 'invalid_transition')
+  if (outcome === 'ejected') {
+    const owner = report.kind === 'chat'
+      ? await rows<{ community_id: string, member_id: string }>(db, 'SELECT community_id,member_id FROM member_chat_identities WHERE sender_key=? AND member_id IS NOT NULL FOR UPDATE', [report.chat_sender_key])
+      : await rows<{ community_id: string, member_id: string }>(db,
+        `SELECT community_id,${report.kind === 'post' ? 'author_id' : 'owner_id'} AS member_id FROM ${report.kind === 'post' ? 'help_posts' : 'items'} WHERE community_id=? AND id=? FOR UPDATE`, [report.target_community_id, report.target_id])
+    if (!owner.length) fail(409, 'report_author_unavailable')
+    const [member] = await rows<{ origin: string, role: string }>(db, 'SELECT COALESCE(origin_community_id,community_id) AS origin,role FROM members WHERE community_id=? AND id=? FOR UPDATE', [owner[0].community_id,owner[0].member_id])
+    if (!member || member.role !== 'member') fail(409, 'report_author_unavailable')
+    await db.execute("UPDATE members SET account_state='suspended',token_hash=NULL WHERE id=? AND (community_id=? OR origin_community_id=?) AND account_state='active'", [owner[0].member_id,member.origin,member.origin])
+    await db.execute('DELETE s FROM member_sessions s JOIN members m ON (m.community_id,m.id)=(s.community_id,s.member_id) WHERE m.id=? AND (m.community_id=? OR m.origin_community_id=?)', [owner[0].member_id,member.origin,member.origin])
+    await db.execute('UPDATE help_posts p JOIN members m ON (m.community_id,m.id)=(p.community_id,p.author_id) SET p.withdrawn=TRUE WHERE m.id=? AND (m.community_id=? OR m.origin_community_id=?)', [owner[0].member_id,member.origin,member.origin])
+    await db.execute('UPDATE items i JOIN members m ON (m.community_id,m.id)=(i.community_id,i.owner_id) SET i.withdrawn=TRUE WHERE m.id=? AND (m.community_id=? OR m.origin_community_id=?)', [owner[0].member_id,member.origin,member.origin])
+  }
+  if (outcome !== 'dismissed' && report.kind !== 'chat') {
     const table = report.kind === 'post' ? 'help_posts' : 'items'
     await db.execute('UPDATE ' + table + ' SET withdrawn=TRUE WHERE community_id=? AND id=?',
       [report.target_community_id, report.target_id])
   }
-  if (outcome === 'removed') {
+  if (outcome !== 'dismissed') {
     if (report.kind === 'chat') {
       await db.execute('INSERT INTO removed_chat_messages VALUES (?) ON DUPLICATE KEY UPDATE message_key=message_key',
         [report.target_key])
     }
-    await db.execute("UPDATE content_reports SET state='removed',resolution_reason=?,resolved_at=UTC_TIMESTAMP(6) WHERE kind=? AND target_key=? AND state='pending'",
-      [reason, report.kind, report.target_key])
+    await db.execute("UPDATE content_reports SET state='removed',resolution_reason=?,resolved_at=UTC_TIMESTAMP(6) WHERE kind=? AND target_key=? AND (state='pending' OR id=?)",
+      [reason, report.kind, report.target_key, report.id])
   } else {
     await db.execute("UPDATE content_reports SET state='dismissed',resolution_reason=?,resolved_at=UTC_TIMESTAMP(6) WHERE id=?", [reason, report.id])
   }

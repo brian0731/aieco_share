@@ -40,6 +40,11 @@ export default defineEventHandler(async (event) => {
     setResponseHeader(event, 'Cache-Control', 'no-store')
     return checkChatModeration(db, await jsonInput(event))
   }
+  if (event.method === 'POST' && resource === 'moderation' && id === 'block-report' && !action) {
+    loginRateLimit(event)
+    const input = await jsonInput(event, 32768)
+    return transaction(db, conn => reportContent(conn, null, input))
+  }
   if (event.method === 'POST' && resource === 'auth' && !action) {
     setResponseHeader(event, 'Cache-Control', 'no-store')
     if (id === 'logout') {

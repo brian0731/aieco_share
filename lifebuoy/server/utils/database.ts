@@ -6,7 +6,7 @@ export type Db = Pool | PoolConnection
 export type Actor = { id: string; community_id: string; role: 'member' | 'admin' }
 export type Membership = Actor & {
   origin_community_id: string | null
-  account_state: 'active' | 'moved' | 'deleted'
+  account_state: 'active' | 'moved' | 'deleted' | 'suspended'
   name: string
 }
 let pool: Pool | undefined

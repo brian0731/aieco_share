@@ -19,6 +19,7 @@ class _AccountPageState extends State<_AccountPage> {
   bool registering = false;
   bool obscurePassword = true;
   bool busy = false;
+  bool acceptedTerms = false;
   String? districtId;
   String? error;
 
@@ -32,6 +33,10 @@ class _AccountPageState extends State<_AccountPage> {
   }
 
   Future<void> unlock() async {
+    if (!acceptedTerms) {
+      setState(() => error = '請先閱讀並同意使用條款及社群守則。');
+      return;
+    }
     setState(() {
       busy = true;
       error = null;
@@ -48,6 +53,10 @@ class _AccountPageState extends State<_AccountPage> {
 
   Future<void> submit() async {
     if (busy || !form.currentState!.validate()) return;
+    if (!acceptedTerms) {
+      setState(() => error = '請先閱讀並同意使用條款及社群守則。');
+      return;
+    }
     setState(() {
       error = null;
       busy = true;
@@ -207,6 +216,19 @@ class _AccountPageState extends State<_AccountPage> {
                         },
                       ),
                     ],
+                    CheckboxListTile(
+                      value: acceptedTerms,
+                      onChanged: busy
+                          ? null
+                          : (value) =>
+                                setState(() => acceptedTerms = value ?? false),
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: const Text('我同意使用條款及社群守則'),
+                      subtitle: const Text(
+                        '對色情、仇恨、威脅及騷擾零容忍。可舉報或封鎖，管理員會在 24 小時內處理，移除違規內容及停用違規帳戶。',
+                      ),
+                    ),
                     if (error case final String message)
                       Padding(
                         padding: const EdgeInsets.only(top: 12),

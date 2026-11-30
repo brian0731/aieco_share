@@ -113,6 +113,11 @@ extension _LifebuoyModeration on _LifebuoyHomeState {
           });
         } else if (await confirmSafetyBlock(context, author) && mounted) {
           await saveBlockedMembers({...blockedMembers.value, key: author});
+          await notifyBlock({
+            'kind': item ? 'item' : 'post',
+            'target_id': row['id'],
+            'community_id': row['community_id'],
+          });
         }
       },
       itemBuilder: (_) => [
@@ -120,6 +125,24 @@ extension _LifebuoyModeration on _LifebuoyHomeState {
         const PopupMenuItem(value: false, child: Text('封鎖用戶')),
       ],
     );
+  }
+
+  Future<void> notifyBlock(Json target) async {
+    try {
+      await api('moderation/block-report', {
+        ...target,
+        'reason': '用戶封鎖並舉報不當內容',
+      });
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text('已封鎖用戶，但通知管理員失敗。請連線後用舉報選單重試。'),
+            duration: Duration(seconds: 8),
+          ),
+        );
+      }
+    }
   }
 
   Future<void> openContentSafety() => showDialog<void>(

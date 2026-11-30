@@ -60,7 +60,7 @@ const auditLabels: Record<string, string> = {
   service_dispute_open: '提出服務申訴', exchange_dispute_open: '提出交收申訴',
   service_dispute_restore: '恢復服務評價', exchange_dispute_restore: '恢復交收評價',
   service_dispute_exclude: '排除服務評價', exchange_dispute_exclude: '排除交收評價',
-  content_report_removed: '下架遭舉報內容', content_report_dismissed: '駁回內容舉報',
+  content_report_removed: '下架遭舉報內容', content_report_ejected: '下架內容並停用帳戶', content_report_dismissed: '駁回內容舉報',
 }
 
 const date = new Intl.DateTimeFormat('zh-HK', {

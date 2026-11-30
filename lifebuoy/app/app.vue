@@ -209,6 +209,7 @@ function actions(key: SectionKey, row: AdminRow): DropdownMenuItem[] {
   if (key === 'reports' && row.state === 'pending') {
     for (const [outcome, label, icon] of [
       ['removed', '下架內容', 'i-lucide-eye-off'],
+      ['ejected', '下架並停用帳戶', 'i-lucide-user-x'],
       ['dismissed', '駁回舉報', 'i-lucide-check'],
     ] as const) {
       items.push({ label, icon, onSelect: () => prepare({
@@ -216,6 +217,12 @@ function actions(key: SectionKey, row: AdminRow): DropdownMenuItem[] {
         path: `reports/${row.id}/resolve`, body: { outcome }, needsReason: true,
       }) })
     }
+  }
+  if (key === 'reports' && row.state === 'removed') {
+    items.push({ label: '停用違規帳戶', icon: 'i-lucide-user-x', onSelect: () => prepare({
+      label: '停用違規帳戶', subject: displayValue(key, row, 'target_name'),
+      path: `reports/${row.id}/resolve`, body: { outcome: 'ejected' }, needsReason: true,
+    }) })
   }
   if (key === 'disputes') {
     const collection = row.kind === 'service' ? 'services' : 'exchanges'

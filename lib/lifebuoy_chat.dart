@@ -17,7 +17,7 @@ Future<bool> confirmSafetyBlock(BuildContext context, String name) async =>
       context: context,
       builder: (dialog) => AlertDialog(
         title: const Text('封鎖用戶？'),
-        content: Text('這部裝置會隱藏 $name 在這個功能發佈的內容。'),
+        content: Text('這部裝置會立即隱藏 $name 的內容，並將相關內容通知管理員。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialog),
@@ -53,6 +53,7 @@ class LifebuoyChat extends StatefulWidget {
     required this.active,
     required this.history,
     this.report,
+    this.notifyBlock,
     this.checkModeration,
     this.prepareMessage,
     this.signIn,
@@ -66,6 +67,7 @@ class LifebuoyChat extends StatefulWidget {
     defaultValue: 'wss://lifebuoy.aieco.hk/ws/light',
   );
   final Future<bool> Function(Map<String, dynamic>)? report;
+  final Future<void> Function(Map<String, dynamic>)? notifyBlock;
   final Future<Map<String, dynamic>> Function(List<String>, List<String>)?
   checkModeration;
   final Future<({String messageId, String senderId})> Function(String)?
@@ -243,7 +245,19 @@ class _LifebuoyChatState extends State<LifebuoyChat> {
 
   Future<void> blockSender(String id, String name) async {
     if (await confirmSafetyBlock(context, name) && mounted) {
+      final message = mesh.activeRoomMessages
+          .where((entry) => entry.senderId == id)
+          .lastOrNull;
       mesh.blockUser(id, userName: name);
+      if (message != null) {
+        await widget.notifyBlock?.call({
+          'kind': 'chat',
+          'target_id': message.id,
+          'sender_id': message.senderId,
+          'sender_name': message.senderName,
+          'content': message.text,
+        });
+      }
     }
   }
 

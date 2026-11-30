@@ -104,12 +104,16 @@ test('content reports, filtering and moderator removals', { timeout: 30_000 }, a
 
   await request('reporter', 'reports', {kind:'chat', target_id:packet.messageId,
     sender_id:packet.senderId, sender_name:packet.senderName, content:packet.text, reason:'聊天室驗收'})
+  await request(null, 'moderation/block-report', {...post, reason:'封鎖時通知管理員'})
+  await request(null, 'moderation/block-report', {kind:'chat', target_id:packet.messageId,
+    sender_id:packet.senderId, sender_name:packet.senderName, content:packet.text, reason:'封鎖時通知管理員'})
   const { reports } = await request('admin', 'admin')
   const reportedPost = reports.find(row => row.kind === 'post' && row.content.startsWith(postTitle))
   const reportedItem = reports.find(row => row.kind === 'item' && row.content.startsWith(itemTitle))
   const reportedChat = reports.find(row => row.kind === 'chat' && row.content === text)
   assert.ok(reportedPost && reportedItem && reportedChat, JSON.stringify(reports))
-  assert.equal(reports.filter(row => row.kind === 'post' && row.content === reportedPost.content).length, 1)
+  assert.ok(reports.some(row => row.content === reportedPost.content && row.reason === '封鎖時通知管理員'))
+  assert.equal(reports.filter(row => row.kind === 'post' && row.content === reportedPost.content && row.reason === '不當內容').length, 1)
   const remove = {outcome:'removed',reason:'驗收下架'}
   await request('reporter', 'reports/' + reportedPost.id + '/resolve', remove, 403)
   await request('admin', 'reports/' + reportedPost.id + '/resolve', remove)
@@ -125,4 +129,7 @@ test('content reports, filtering and moderator removals', { timeout: 30_000 }, a
   received.length = 0
   await sendAndWait(packet, '下架後正常訊息')
   assert.ok(!received.some(entry => entry.messageId === packet.messageId))
+  await request('admin', 'reports/' + reportedPost.id + '/resolve', {outcome:'ejected',reason:'驗收停用'})
+  await request('author', 'home', null, 401)
+  assert.ok(!(await request(null, 'board')).items.some(row => row.id === itemId))
 })

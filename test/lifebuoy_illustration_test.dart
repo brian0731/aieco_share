@@ -214,6 +214,11 @@ void main() {
       findsOneWidget,
     );
 
+    await tester.scrollUntilVisible(
+      find.text('建立帳號'),
+      180,
+      scrollable: find.byType(Scrollable).last,
+    );
     await tester.tap(find.text('建立帳號'));
     await tester.pumpAndSettle();
     expect(banner, findsOneWidget);

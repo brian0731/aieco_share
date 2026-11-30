@@ -280,6 +280,7 @@ enum members_account_state {
   active
   moved
   deleted
+  suspended
 }
 
 enum disputes_outcome {
