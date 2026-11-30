@@ -28,6 +28,23 @@ String messageKey(MeshMessage message) => sha256
     .toString();
 
 void main() {
+  test('member messages use the account display name on the wire', () async {
+    SharedPreferences.setMockInitialValues({});
+    final mesh = MeshChatService(onlineRelayUrl: '', enableUdpDiscovery: false);
+    addTearDown(mesh.dispose);
+    expect(
+      await mesh.sendMessage(
+        '你好',
+        memberDisplayName: '街坊小明',
+        localMemberId: 'member',
+      ),
+      isTrue,
+    );
+    final sent = mesh.activeRoomMessages.single;
+    expect(sent.senderName, '街坊小明');
+    expect(sent.toPacket()['senderName'], '街坊小明');
+    expect(sent.toPacket().containsKey('senderUserName'), isFalse);
+  });
   test(
     'account erasure removes local messages even if a save was queued',
     () async {

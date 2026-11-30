@@ -58,6 +58,7 @@ class LifebuoyChat extends StatefulWidget {
     this.prepareMessage,
     this.signIn,
     this.memberId,
+    this.memberDisplayName,
   });
 
   final bool active;
@@ -74,6 +75,7 @@ class LifebuoyChat extends StatefulWidget {
   prepareMessage;
   final Future<void> Function()? signIn;
   final String? memberId;
+  final String? memberDisplayName;
 
   @override
   State<LifebuoyChat> createState() => _LifebuoyChatState();
@@ -344,7 +346,13 @@ class _LifebuoyChatState extends State<LifebuoyChat> {
         authorizedMessageId: authorization?.messageId,
         authorizedSenderId: authorization?.senderId,
         localMemberId: member,
+        memberDisplayName: widget.memberDisplayName,
       );
+      if (!sent && mounted) {
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(mesh.status)));
+      }
       if (sent && mounted && composer.text == draft) composer.clear();
     } catch (error) {
       if (mounted) {

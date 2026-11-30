@@ -677,6 +677,7 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
                   history: chatHistory,
                   active: tab == 3,
                   memberId: account?['id'] as String?,
+                  memberDisplayName: account?['name'] as String?,
                   signIn: signin,
                   prepareMessage: (text) async {
                     final messageId = newId();

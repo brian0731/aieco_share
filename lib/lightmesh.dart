@@ -12984,6 +12984,7 @@ class MeshChatService extends ChangeNotifier {
     String? authorizedMessageId,
     String? authorizedSenderId,
     String? localMemberId,
+    String? memberDisplayName,
   }) async {
     final clean = text.trim();
     if (clean.isEmpty) {
@@ -13009,14 +13010,24 @@ class MeshChatService extends ChangeNotifier {
     final room = activeRoom;
     final messageId = authorizedMessageId ?? _newId('msg');
     final sentAt = DateTime.now();
+    final memberName = memberDisplayName?.trim();
+    if (memberName != null &&
+        memberName.isNotEmpty &&
+        !MeshContentModeration.check(memberName).allowed) {
+      _status = '顯示名稱包含不適當內容，請先修改名稱。';
+      notifyListeners();
+      return false;
+    }
     final message = MeshMessage(
       id: messageId,
       roomId: room.id,
       roomName: room.name,
       senderId: authorizedSenderId ?? _nodeId,
-      senderName: identityName,
-      senderDisplayName: _displayName,
-      senderUserName: _userName,
+      senderName: memberName?.isNotEmpty == true ? memberName! : identityName,
+      senderDisplayName: memberName?.isNotEmpty == true
+          ? memberName!
+          : _displayName,
+      senderUserName: memberName?.isNotEmpty == true ? '' : _userName,
       text: clean,
       sentAt: sentAt,
       isMine: true,
