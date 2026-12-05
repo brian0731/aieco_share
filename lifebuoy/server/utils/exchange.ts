@@ -101,7 +101,7 @@ export async function changeExchange(db: PoolConnection, actor: Actor, id: strin
     if (current.state !== 'proposed') fail(409, 'exchange_unavailable')
     const items = await lockItems(db, community, current.offered_id, current.wanted_id)
     for (const item of items.values()) {
-      if (item.exchanged || item.reserved_by) fail(409, 'item_unavailable')
+      if (item.withdrawn || item.exchanged || item.reserved_by) fail(409, 'item_unavailable')
     }
     await db.execute('UPDATE items SET reserved_by=? WHERE community_id=? AND id IN (?,?)',
       [id,community,current.offered_id,current.wanted_id])

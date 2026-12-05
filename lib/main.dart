@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'lifebuoy_chat.dart';
 import 'lifebuoy_chat_history.dart';
@@ -268,6 +269,8 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
           'try_again_later' => '嘗試次數過多，請稍後再試',
           'minutes_mismatch' => '分鐘數與約定不符',
           'service_cancelled' => '這項配對已取消，請返回列表。',
+          'invalid_phone' => '請輸入 8 至 15 位電話號碼，可加國際區號。',
+          'contact_unavailable' => '服務已結束，無法修改聯絡資料。',
           'service_not_cancellable' => '服務已入帳或更正，無法取消。',
           'not_awaiting_agreement' ||
           'not_awaiting_confirmation' => '服務狀態已更新，請重新整理。',

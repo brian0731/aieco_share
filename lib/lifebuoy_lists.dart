@@ -219,10 +219,21 @@ extension _LifebuoyLists on _LifebuoyHomeState {
 
   Widget feed() {
     final query = postSearch.text;
-    final posts = list('posts')
+    final filtered = list('posts')
         .where((post) => postFilter == 'all' || post['kind'] == postFilter)
         .where((post) => matchesPost(query, post))
         .toList();
+    bool canHelp(Json post) =>
+        post['kind'] == 'request' &&
+        post['author_id'] != account?['id'] &&
+        post['withdrawn'] != 1 &&
+        post['withdrawn'] != true &&
+        post['matched'] != 1 &&
+        post['matched'] != true;
+    final posts = [
+      ...filtered.where(canHelp),
+      ...filtered.where((post) => !canHelp(post)),
+    ];
     return listPage('help-board', [
       const LifebuoyIllustration(scene: 'community', color: Color(0xffdce9dc)),
       const SizedBox(height: 10),
@@ -402,6 +413,7 @@ extension _LifebuoyLists on _LifebuoyHomeState {
     final isRequest = type == 'request';
     final free = type == 'free';
     final mine = account?['id'] == post['author_id'];
+    final withdrawn = post['withdrawn'] == 1 || post['withdrawn'] == true;
     final matched = post['matched'] == 1 || post['matched'] == true;
     final earns = mine ? !isRequest : isRequest;
     return _ListCard(
@@ -412,19 +424,23 @@ extension _LifebuoyLists on _LifebuoyHomeState {
           : Icons.volunteer_activism_outlined,
       tone: free ? const Color(0xff705923) : null,
       label:
-          '${_postKinds[type] ?? '社區貼文'}${matched
-              ? (post['match_state'] == 'cancelled' ? ' · 配對已取消' : ' · 已配對')
+          '${_postKinds[type] ?? '社區貼文'}${withdrawn
+              ? ' · 已下架'
+              : matched
+              ? ' · 已配對'
               : mine
               ? ' · 我的貼文'
               : ''}',
       title: post['title'].toString(),
-      menu: mine ? null : listingSafetyMenu(post, item: false),
+      menu: mine || withdrawn ? null : listingSafetyMenu(post, item: false),
       details: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('${_districtArea(post)} · ${post['author']}'),
           const SizedBox(height: 4),
-          if (free)
+          if (withdrawn)
+            const Text('此刊登已下架')
+          else if (free)
             const Text('免費')
           else
             _Amount(
@@ -433,7 +449,7 @@ extension _LifebuoyLists on _LifebuoyHomeState {
             ),
         ],
       ),
-      action: free || mine || matched
+      action: withdrawn || free || mine || matched
           ? null
           : FilledButton.tonalIcon(
               onPressed: busy
@@ -448,7 +464,10 @@ extension _LifebuoyLists on _LifebuoyHomeState {
   }
 
   Future<void> joinTimeBank(Json post) async {
-    await mutate('posts/${post['id']}/match', {'minutes': post['minutes']});
+    await mutate('posts/${post['id']}/match', {
+      'minutes': post['minutes'],
+      'community_id': post['community_id'],
+    });
     if (!mounted) return;
     openTimeBankServices();
     ScaffoldMessenger.of(
@@ -692,6 +711,19 @@ extension _LifebuoyLists on _LifebuoyHomeState {
           else
             _Amount(pending ? '預計 $amount' : amount, credit: !payer),
           if (state == 'pending') const Text('雙方確認完成後才會入帳'),
+          if (pending) ...[
+            const SizedBox(height: 8),
+            Text(
+              service['my_contact'] == null
+                  ? '你尚未分享聯絡電話'
+                  : '你的聯絡電話 · ${service['my_contact']}',
+            ),
+            SelectableText(
+              service['partner_contact'] == null
+                  ? '對方尚未分享聯絡電話'
+                  : '對方電話 · ${service['partner_contact']}',
+            ),
+          ],
         ],
       ),
       action: state == 'cancelled'
@@ -699,6 +731,42 @@ extension _LifebuoyLists on _LifebuoyHomeState {
           : Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
+                if (pending)
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      OutlinedButton.icon(
+                        onPressed: busy
+                            ? null
+                            : () => editServiceContact(service),
+                        icon: const Icon(
+                          Icons.contact_phone_outlined,
+                          size: 18,
+                        ),
+                        label: Text(
+                          service['my_contact'] == null
+                              ? '分享電話／WhatsApp'
+                              : '修改電話',
+                        ),
+                      ),
+                      if (service['partner_contact']
+                          case final String phone) ...[
+                        OutlinedButton.icon(
+                          onPressed: () =>
+                              openServiceContact(phone, whatsapp: false),
+                          icon: const Icon(Icons.phone_outlined, size: 18),
+                          label: const Text('致電'),
+                        ),
+                        OutlinedButton.icon(
+                          onPressed: () =>
+                              openServiceContact(phone, whatsapp: true),
+                          icon: const Icon(Icons.chat_outlined, size: 18),
+                          label: const Text('WhatsApp'),
+                        ),
+                      ],
+                    ],
+                  ),
                 if (pending)
                   _CardActions(
                     secondary: OutlinedButton(
@@ -724,12 +792,95 @@ extension _LifebuoyLists on _LifebuoyHomeState {
     );
   }
 
+  Future<void> editServiceContact(Json service) async {
+    final controller = TextEditingController(
+      text: service['my_contact'] as String? ?? '',
+    );
+    final form = GlobalKey<FormState>();
+    final value = await showDialog<String>(
+      context: context,
+      builder: (dialog) => AlertDialog(
+        title: const Text('分享電話／WhatsApp'),
+        content: Form(
+          key: form,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              const Text('只會分享給這項服務的對方。服務結束或取消後會清除。'),
+              TextFormField(
+                controller: controller,
+                keyboardType: TextInputType.phone,
+                decoration: const InputDecoration(
+                  labelText: '電話號碼',
+                  hintText: '香港號碼或 +852 國際格式',
+                ),
+                validator: (text) {
+                  final number = (text ?? '').trim().replaceAll(
+                    RegExp(r'[\s()-]'),
+                    '',
+                  );
+                  return number.isEmpty ||
+                          RegExp(r'^\+?[0-9]{8,15}$').hasMatch(number)
+                      ? null
+                      : '請輸入 8 至 15 位數字，可加國際區號';
+                },
+              ),
+              const Text('清空號碼並儲存即可停止分享。'),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () {
+              if (form.currentState!.validate()) {
+                Navigator.pop(dialog, controller.text.trim());
+              }
+            },
+            child: const Text('儲存'),
+          ),
+        ],
+      ),
+    );
+    controller.dispose();
+    if (value == null || !mounted) return;
+    await run(
+      () => mutate('services/${service['id']}/contact', {'phone': value}),
+    );
+  }
+
+  Future<void> openServiceContact(
+    String phone, {
+    required bool whatsapp,
+  }) async {
+    final digits = phone.replaceAll(RegExp(r'[^0-9]'), '');
+    final international = digits.length == 8 && !phone.startsWith('+')
+        ? '852$digits'
+        : digits;
+    final uri = whatsapp
+        ? Uri.https('wa.me', '/$international')
+        : Uri(scheme: 'tel', path: phone);
+    try {
+      if (await launchUrl(uri, mode: LaunchMode.externalApplication)) return;
+    } on Exception {
+      // The device may not have a handler for the requested action.
+    }
+    if (mounted) {
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('未能開啟聯絡方式，請複製電話號碼。')));
+    }
+  }
+
   Future<void> cancelService(Json service) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (dialog) => AlertDialog(
         title: const Text('取消這項服務？'),
-        content: const Text('配對會結束，雙方都不會入帳。如需重新配對，可刊登新貼文。'),
+        content: const Text('配對會結束，雙方都不會入帳。原刊登會重新開放，聯絡資料會清除。'),
         actions: [
           TextButton(
             onPressed: () => Navigator.pop(dialog),

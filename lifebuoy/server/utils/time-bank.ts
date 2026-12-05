@@ -1,4 +1,5 @@
 import { type PoolConnection } from 'mysql2/promise'
+import { randomUUID } from 'node:crypto'
 import { type Actor, audit, boundedText, fail, minutes, rows, uuid } from './database'
 import { blockDispute } from './ratings'
 import { requireAllowedContent } from './moderation'
@@ -54,26 +55,45 @@ export async function matchHelp(db: PoolConnection, actor: Actor, id: string, in
   if (agreed && minutes(input.minutes) !== post.minutes) fail(409, 'minutes_mismatch')
   const payer = post.kind === 'request' ? post.author_id : actor.id
   const provider = post.kind === 'offer' ? post.author_id : actor.id
-  const [existing] = await rows<Service>(db, 'SELECT * FROM services WHERE community_id=? AND post_id=? FOR UPDATE', [community, id])
+  const [existing] = await rows<Service>(db, "SELECT * FROM services WHERE community_id=? AND post_id=? AND state<>'cancelled' FOR UPDATE", [community, id])
   if (existing) {
     if (existing.payer_id !== payer || existing.provider_id !== provider) fail(409, 'already_matched')
-    if (existing.state === 'cancelled') fail(409, 'service_cancelled')
     return existing
   }
   if (post.withdrawn) fail(409, 'post_not_matchable')
+  // The first service retains its original identifier for existing clients;
+  // subsequent matches get new IDs so cancelled history remains intact.
+  const [prior] = await rows<{ id: string }>(db, 'SELECT id FROM services WHERE community_id=? AND post_id=? LIMIT 1 FOR UPDATE', [community, id])
+  const serviceId = prior ? randomUUID() : id
   await db.execute(
     `INSERT INTO services (community_id,id,post_id,payer_id,provider_id,minutes,payer_agreed,provider_agreed)
      VALUES (?,?,?,?,?,?,?,?)`,
-    [community, id, id, payer, provider, post.minutes, agreed && actor.id === payer, agreed && actor.id === provider],
+    [community, serviceId, id, payer, provider, post.minutes, agreed && actor.id === payer, agreed && actor.id === provider],
   )
-  await audit(db, actor, 'match_service', id)
-  return lockService(db, actor, id)
+  await audit(db, actor, 'match_service', serviceId)
+  return lockService(db, actor, serviceId)
 }
 
 export async function lockService(db: PoolConnection, actor: Actor, id: string) {
   const [service] = await rows<Service>(db, 'SELECT * FROM services WHERE community_id=? AND id=? FOR UPDATE', [actor.community_id, id])
   if (!service) fail(404, 'service_not_found')
   return service
+}
+
+export async function updateServiceContact(db: PoolConnection, actor: Actor, id: string, input: Input) {
+  const service = await lockService(db, actor, id)
+  if (actor.id !== service.payer_id && actor.id !== service.provider_id) fail(403, 'participant_required')
+  if (service.state !== 'agreement' && service.state !== 'pending') fail(409, 'contact_unavailable')
+  if (typeof input.phone !== 'string') fail(400, 'invalid_phone')
+  const phone = input.phone.trim().replace(/[\s()-]/g, '')
+  if (phone && !/^\+?[0-9]{8,15}$/.test(phone)) fail(400, 'invalid_phone')
+  if (!phone) {
+    await db.execute('DELETE FROM service_contacts WHERE community_id=? AND service_id=? AND member_id=?', [actor.community_id, id, actor.id])
+  } else {
+    await db.execute(`INSERT INTO service_contacts (community_id,service_id,member_id,phone) VALUES (?,?,?,?)
+      ON DUPLICATE KEY UPDATE phone=VALUES(phone),updated_at=UTC_TIMESTAMP(6)`, [actor.community_id, id, actor.id, phone])
+  }
+  return { ok: true }
 }
 
 async function postJournal(db: PoolConnection, actor: Actor, service: Service, kind: 'settlement' | 'reversal', reason?: string) {
@@ -157,6 +177,7 @@ export async function changeService(db: PoolConnection, actor: Actor, id: string
     if (service.state === 'cancelled') return service
     if (service.state !== 'agreement' && service.state !== 'pending') fail(409, 'service_not_cancellable')
     await db.execute("UPDATE services SET state='cancelled' WHERE community_id=? AND id=?", [community, id])
+    await db.execute('DELETE FROM service_contacts WHERE community_id=? AND service_id=?', [community, id])
     await audit(db, actor, 'cancel_service', id)
     return lockService(db, actor, id)
   }
@@ -182,6 +203,7 @@ export async function changeService(db: PoolConnection, actor: Actor, id: string
         "UPDATE services SET state='settled', completed_at=UTC_TIMESTAMP(6) WHERE community_id=? AND id=?",
         [community, id],
       )
+      await db.execute('DELETE FROM service_contacts WHERE community_id=? AND service_id=?', [community, id])
       await audit(db, actor, 'settle_service', id)
     }
   } else {

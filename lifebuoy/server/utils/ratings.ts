@@ -84,33 +84,36 @@ export async function memberReputations(db: Db, community: string, id?: string) 
     id: string; name: string; count: number | string; total_stars: number | string | null; completed_count: number | string
   }>(db, `
     WITH listed AS (
-      SELECT id,name FROM members WHERE community_id=?
+      SELECT id,name,COALESCE(origin_community_id,community_id) AS origin FROM members WHERE community_id=?
       ${id === undefined ? "AND account_state='active'" : 'AND id=?'}
       ORDER BY name,id LIMIT 100
     ), trades AS (
-      SELECT id,'service' AS kind,payer_id AS first_id,provider_id AS second_id
-      FROM services WHERE community_id=? AND state='settled'
+      SELECT community_id,id,'service' AS kind,payer_id AS first_id,provider_id AS second_id
+      FROM services WHERE state='settled'
       UNION ALL
-      SELECT id,'exchange' AS kind,proposer_id,owner_id
-      FROM exchanges WHERE community_id=? AND state='completed'
+      SELECT community_id,id,'exchange' AS kind,proposer_id,owner_id
+      FROM exchanges WHERE state='completed'
     ), participants AS (
-      SELECT first_id AS member_id FROM trades
+      SELECT community_id,first_id AS member_id FROM trades
       UNION ALL
-      SELECT second_id FROM trades
+      SELECT community_id,second_id FROM trades
     ), activity AS (
       SELECT p.member_id,COUNT(*) AS completed_count FROM participants p
-      JOIN listed m ON m.id=p.member_id GROUP BY p.member_id
+      JOIN members pm ON (pm.community_id,pm.id)=(p.community_id,p.member_id)
+      JOIN listed m ON m.id=p.member_id AND m.origin=COALESCE(pm.origin_community_id,pm.community_id)
+      GROUP BY p.member_id
     ), scores AS (
       SELECT r.subject_id,COUNT(*) AS count,SUM(r.stars) AS total_stars
-      FROM ratings r JOIN trades t ON (t.kind,t.id)=(r.kind,r.trade_id)
-      JOIN listed m ON m.id=r.subject_id
+      FROM ratings r JOIN trades t ON (t.community_id,t.kind,t.id)=(r.community_id,r.kind,r.trade_id)
+      JOIN members subject ON (subject.community_id,subject.id)=(r.community_id,r.subject_id)
+      JOIN listed m ON m.id=r.subject_id AND m.origin=COALESCE(subject.origin_community_id,subject.community_id)
       LEFT JOIN disputes d ON (d.community_id,d.kind,d.trade_id)=(r.community_id,r.kind,r.trade_id)
-      WHERE r.community_id=? AND (d.trade_id IS NULL OR d.outcome='restore')
+      WHERE (d.trade_id IS NULL OR d.outcome='restore')
       GROUP BY r.subject_id
     )
     SELECT m.id,m.name,COALESCE(s.count,0) AS count,s.total_stars,COALESCE(a.completed_count,0) AS completed_count
     FROM listed m LEFT JOIN scores s ON s.subject_id=m.id LEFT JOIN activity a ON a.member_id=m.id
-    ORDER BY m.name,m.id`, id === undefined ? [community,community,community,community] : [community,id,community,community,community])
+    ORDER BY m.name,m.id`, id === undefined ? [community] : [community,id])
   return members.map(({ total_stars, ...member }) => ({
     ...member,
     count: Number(member.count),

@@ -78,9 +78,11 @@ model help_posts {
   area         String          @db.VarChar(80)
   minutes      Int?            @db.UnsignedSmallInt
   withdrawn    Boolean         @default(false)
+  public_withdrawn_at DateTime? @db.DateTime(6)
+  admin_hidden Boolean @default(false)
   created_at   DateTime        @default(now()) @db.DateTime(6)
   members      members         @relation(fields: [community_id, author_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction, map: "help_posts_ibfk_1")
-  services     services?
+  services     services[]
 
   @@id([community_id, id])
   @@index([community_id, author_id], map: "community_id")
@@ -96,6 +98,8 @@ model items {
   reserved_by                                        String?     @db.Char(36)
   exchanged                                          Boolean     @default(false)
   withdrawn                                          Boolean     @default(false)
+  public_withdrawn_at                                DateTime?   @db.DateTime(6)
+  admin_hidden                                       Boolean     @default(false)
   created_at                                         DateTime    @default(now()) @db.DateTime(6)
   exchanges_exchanges_community_id_offered_idToitems exchanges[] @relation("exchanges_community_id_offered_idToitems")
   exchanges_exchanges_community_id_wanted_idToitems  exchanges[] @relation("exchanges_community_id_wanted_idToitems")
@@ -154,6 +158,7 @@ model members {
   time_entries                                          time_entries[]
   time_journals                                         time_journals[]
   time_opening_credits                                  time_opening_credits?
+  service_contacts                                      service_contacts[]
 
   @@id([community_id, id])
   @@index([id, origin_community_id], map: "members_account_history")
@@ -195,11 +200,25 @@ model services {
   members_services_community_id_payer_idTomembers    members         @relation("services_community_id_payer_idTomembers", fields: [community_id, payer_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction, map: "services_ibfk_2")
   members_services_community_id_provider_idTomembers members         @relation("services_community_id_provider_idTomembers", fields: [community_id, provider_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction, map: "services_ibfk_3")
   time_journals                                      time_journals[]
+  service_contacts                                   service_contacts[]
 
   @@id([community_id, id])
-  @@unique([community_id, post_id], map: "community_id")
+  @@index([community_id, post_id], map: "services_post_lookup")
   @@index([community_id, payer_id], map: "community_id_2")
   @@index([community_id, provider_id], map: "community_id_3")
+}
+
+model service_contacts {
+  community_id String   @db.VarChar(36)
+  service_id   String   @db.Char(36)
+  member_id    String   @db.VarChar(36)
+  phone        String   @db.VarChar(16)
+  updated_at   DateTime @default(now()) @db.DateTime(6)
+  services     services @relation(fields: [community_id, service_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction)
+  members      members  @relation(fields: [community_id, member_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([community_id, service_id, member_id])
+  @@index([community_id, member_id])
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.

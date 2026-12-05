@@ -130,12 +130,12 @@ export async function resolveReport(db: PoolConnection, actor: Actor, id: string
     if (!member || member.role !== 'member') fail(409, 'report_author_unavailable')
     await db.execute("UPDATE members SET account_state='suspended',token_hash=NULL WHERE id=? AND (community_id=? OR origin_community_id=?) AND account_state='active'", [owner[0].member_id,member.origin,member.origin])
     await db.execute('DELETE s FROM member_sessions s JOIN members m ON (m.community_id,m.id)=(s.community_id,s.member_id) WHERE m.id=? AND (m.community_id=? OR m.origin_community_id=?)', [owner[0].member_id,member.origin,member.origin])
-    await db.execute('UPDATE help_posts p JOIN members m ON (m.community_id,m.id)=(p.community_id,p.author_id) SET p.withdrawn=TRUE WHERE m.id=? AND (m.community_id=? OR m.origin_community_id=?)', [owner[0].member_id,member.origin,member.origin])
-    await db.execute('UPDATE items i JOIN members m ON (m.community_id,m.id)=(i.community_id,i.owner_id) SET i.withdrawn=TRUE WHERE m.id=? AND (m.community_id=? OR m.origin_community_id=?)', [owner[0].member_id,member.origin,member.origin])
+    await db.execute('UPDATE help_posts p JOIN members m ON (m.community_id,m.id)=(p.community_id,p.author_id) SET p.withdrawn=TRUE,p.public_withdrawn_at=NULL WHERE m.id=? AND (m.community_id=? OR m.origin_community_id=?)', [owner[0].member_id,member.origin,member.origin])
+    await db.execute('UPDATE items i JOIN members m ON (m.community_id,m.id)=(i.community_id,i.owner_id) SET i.withdrawn=TRUE,i.public_withdrawn_at=NULL WHERE m.id=? AND (m.community_id=? OR m.origin_community_id=?)', [owner[0].member_id,member.origin,member.origin])
   }
   if (outcome !== 'dismissed' && report.kind !== 'chat') {
     const table = report.kind === 'post' ? 'help_posts' : 'items'
-    await db.execute('UPDATE ' + table + ' SET withdrawn=TRUE WHERE community_id=? AND id=?',
+    await db.execute('UPDATE ' + table + ' SET withdrawn=TRUE,public_withdrawn_at=NULL WHERE community_id=? AND id=?',
       [report.target_community_id, report.target_id])
   }
   if (outcome !== 'dismissed') {

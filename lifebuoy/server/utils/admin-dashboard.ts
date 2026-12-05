@@ -58,7 +58,7 @@ export async function adminMemberPage(db: Db, actor: Actor, input: Record<string
 export async function adminDashboard(db: Db, actor: Actor) {
   const scope = [actor.community_id]
   const disputeDistricts = adminDisputeDistrictIds(actor)
-  const [[community], members, services, ledger, items, exchanges, disputes, audit, districts, reports] = await Promise.all([
+  const [[community], members, services, ledger, posts, items, exchanges, disputes, audit, districts, reports] = await Promise.all([
     rows<{ name: string }>(db, 'SELECT name FROM communities WHERE id=?', scope),
     rows(db, `SELECT m.id,m.name,m.role,original.balance FROM members m
       JOIN members original ON original.community_id=COALESCE(m.origin_community_id,m.community_id) AND original.id=m.id
@@ -73,9 +73,16 @@ export async function adminDashboard(db: Db, actor: Actor) {
       JOIN help_posts p ON (p.community_id,p.id)=(s.community_id,s.post_id)
       JOIN members m ON (m.community_id,m.id)=(j.community_id,j.actor_id)
       WHERE j.community_id=? ORDER BY j.created_at DESC,j.service_id,j.kind LIMIT 100`, scope),
-    rows(db, `SELECT i.*,m.name AS owner_name FROM items i
+    rows(db, `SELECT p.*,m.name AS author_name,c.name AS district FROM help_posts p
+      JOIN members m ON (m.community_id,m.id)=(p.community_id,p.author_id)
+      JOIN communities c ON c.id=p.community_id
+      WHERE p.community_id IN (${disputeDistricts.map(() => '?').join(',')}) AND m.account_state<>'deleted' AND p.admin_hidden=FALSE
+      ORDER BY p.created_at DESC,p.id DESC LIMIT 100`, disputeDistricts),
+    rows(db, `SELECT i.*,m.name AS owner_name,c.name AS district FROM items i
       JOIN members m ON (m.community_id,m.id)=(i.community_id,i.owner_id)
-      WHERE i.community_id=? AND m.account_state<>'deleted' ORDER BY i.created_at DESC,i.id DESC LIMIT 100`, scope),
+      JOIN communities c ON c.id=i.community_id
+      WHERE i.community_id IN (${disputeDistricts.map(() => '?').join(',')}) AND m.account_state<>'deleted' AND i.admin_hidden=FALSE
+      ORDER BY i.created_at DESC,i.id DESC LIMIT 100`, disputeDistricts),
     rows(db, `SELECT e.id,e.offered_id,e.wanted_id,e.proposer_id,e.owner_id,e.meeting,e.state,e.expires_at,
       e.completed_at,e.expires_at<=UTC_TIMESTAMP(6) AS expired,
       offered.title AS offered_title,wanted.title AS wanted_title,p.name AS proposer_name,o.name AS owner_name
@@ -96,16 +103,20 @@ export async function adminDashboard(db: Db, actor: Actor) {
       WHERE d.community_id IN (${disputeDistricts.map(() => '?').join(',')})
       ORDER BY d.outcome IS NULL DESC,d.created_at DESC,d.trade_id,d.community_id LIMIT 100`, disputeDistricts),
     rows(db, `SELECT a.*,m.name AS actor_name,
-      COALESCE(p.title, CONCAT(o.title,' ⇄ ',w.title)) AS target_title
+      COALESCE(p.title, CONCAT(o.title,' ⇄ ',w.title), removed_post.title, removed_item.title) AS target_title
       FROM audit_log a JOIN members m ON (m.community_id,m.id)=(a.community_id,a.actor_id)
       LEFT JOIN services s ON (s.community_id,s.id)=(a.community_id,a.target_id)
       LEFT JOIN help_posts p ON (p.community_id,p.id)=(s.community_id,s.post_id)
       LEFT JOIN exchanges e ON (e.community_id,e.id)=(a.community_id,a.target_id)
       LEFT JOIN items o ON (o.community_id,o.id)=(e.community_id,e.offered_id)
       LEFT JOIN items w ON (w.community_id,w.id)=(e.community_id,e.wanted_id)
+      LEFT JOIN help_posts removed_post ON a.action IN ('admin_withdraw_post','admin_hide_post') AND removed_post.id=a.target_id
+        AND a.reason LIKE CONCAT(removed_post.community_id, ': %')
+      LEFT JOIN items removed_item ON a.action IN ('admin_withdraw_item','admin_hide_item') AND removed_item.id=a.target_id
+        AND a.reason LIKE CONCAT(removed_item.community_id, ': %')
       WHERE a.community_id=? ORDER BY a.id DESC LIMIT 100`, scope),
     adminMemberDistricts(db, actor),
     reportQueue(db, actor),
   ])
-  return { community: community?.name, members, services, ledger, items, exchanges, disputes, audit, districts, reports }
+  return { community: community?.name, members, services, ledger, posts, items, exchanges, disputes, audit, districts, reports }
 }

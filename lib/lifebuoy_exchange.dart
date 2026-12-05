@@ -190,16 +190,34 @@ extension _ExchangePages on _LifebuoyHomeState {
         _ListCard(
           icon: Icons.inventory_2_outlined,
           title: item['title'].toString(),
-          menu: item['owner_id'] == account?['id']
+          menu:
+              item['withdrawn'] == 1 ||
+                  item['withdrawn'] == true ||
+                  item['owner_id'] == account?['id']
               ? null
               : listingSafetyMenu(item, item: true),
-          label: _isReserved(item)
+          label: item['withdrawn'] == 1 || item['withdrawn'] == true
+              ? '已下架'
+              : _isReserved(item)
               ? '已保留'
               : item['owner_id'] == account?['id']
               ? '我的物品'
               : '可交換',
-          details: Text('想換 ${item['wanted']} · ${_districtArea(item)}'),
-          action: _isReserved(item) || item['owner_id'] == account?['id']
+          details: Text(
+            '想換 ${item['wanted']} · ${_districtArea(item)}'
+            '${item['withdrawn'] == 1 || item['withdrawn'] == true
+                ? '\n此刊登已下架'
+                : account != null && item['community_id'] != account?['community_id'] && item['owner_id'] != account?['id']
+                ? '\n可瀏覽跨區物品，跨區交換暫未開放'
+                : ''}',
+          ),
+          action:
+              item['withdrawn'] == 1 ||
+                  item['withdrawn'] == true ||
+                  _isReserved(item) ||
+                  item['owner_id'] == account?['id'] ||
+                  (account != null &&
+                      item['community_id'] != account?['community_id'])
               ? null
               : FilledButton.tonalIcon(
                   onPressed: busy

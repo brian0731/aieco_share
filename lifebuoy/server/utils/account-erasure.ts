@@ -10,6 +10,9 @@ export async function eraseMemberAccount(db: PoolConnection, member: Membership)
   await db.execute('DELETE FROM content_reports WHERE reporter_community_id=? AND reporter_id=?', [origin, member.id])
   for (const membership of memberships) {
     const key = [membership.community_id, member.id]
+    await db.execute(`DELETE c FROM service_contacts c JOIN services s
+      ON (s.community_id,s.id)=(c.community_id,c.service_id)
+      WHERE s.community_id=? AND ? IN (s.payer_id,s.provider_id)`, key)
     await db.execute(`DELETE r FROM content_reports r
       LEFT JOIN help_posts p ON r.kind='post' AND (p.community_id,p.id)=(r.target_community_id,r.target_id)
       LEFT JOIN items i ON r.kind='item' AND (i.community_id,i.id)=(r.target_community_id,r.target_id)

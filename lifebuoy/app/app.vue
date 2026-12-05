@@ -143,6 +143,9 @@ const errorText: Record<string, string> = {
   invalid_transition: '紀錄狀態已變更，請更新後重試。',
   retry_transaction: '資料正在更新，請稍後重試。',
   report_not_found: '找不到這筆內容舉報。',
+  content_not_found: '找不到這筆刊登，請重新整理。',
+  invalid_district: '無法處理此地區的刊登。',
+  listing_not_withdrawn: '請先下架刊登，再從後台列表刪除。',
 }
 
 function storeSession(value: string) {
@@ -206,6 +209,19 @@ function actions(key: SectionKey, row: AdminRow): DropdownMenuItem[] {
   const items: DropdownMenuItem[] = [{
     label: '查看詳情', icon: 'i-lucide-file-text', onSelect: () => { record.value = row; recordOpen.value = true },
   }]
+  if ((key === 'posts' || key === 'items') && !Number(row.withdrawn)) {
+    const label = key === 'posts' ? '刪除／下架互助刊登' : '刪除／下架換物刊登'
+    items.push({ label, icon: 'i-lucide-trash-2', onSelect: () => prepare({
+      label, subject: displayValue(key, row, 'title'),
+      path: `admin-${key}/${row.id}/withdraw`, body: { community_id: String(row.community_id) }, needsReason: true,
+    }) })
+  }
+  if ((key === 'posts' || key === 'items') && Number(row.withdrawn)) {
+    items.push({ label: '從後台列表刪除', icon: 'i-lucide-trash-2', onSelect: () => prepare({
+      label: '從後台列表刪除', subject: displayValue(key, row, 'title'),
+      path: `admin-${key}/${row.id}/hide`, body: { community_id: String(row.community_id) }, needsReason: true,
+    }) })
+  }
   if (key === 'reports' && row.state === 'pending') {
     for (const [outcome, label, icon] of [
       ['removed', '下架內容', 'i-lucide-eye-off'],
@@ -252,7 +268,7 @@ function actions(key: SectionKey, row: AdminRow): DropdownMenuItem[] {
 function badge(key: SectionKey, row: AdminRow) {
   const status = statusKey(key, row)
   if (['unresolved', 'expired', 'agreement', 'pending', 'proposed'].includes(status)) return 'warning'
-  if (['completed', 'settled', 'restore', 'available'].includes(status)) return 'success'
+  if (['completed', 'settled', 'restore', 'available', 'published'].includes(status)) return 'success'
   return 'neutral'
 }
 
@@ -416,8 +432,10 @@ useHead({ title: '社區救生圈管理', htmlAttrs: { lang: 'zh-Hant-HK' } })
       <template #body>
         <form v-if="pendingAction" class="space-y-4" @submit.prevent="load(pendingAction)">
           <UFormField v-if="pendingAction.needsReason" label="處理原因" required>
-            <UTextarea v-model="reason" maxlength="500" required autofocus class="w-full" />
+            <UTextarea v-model="reason" :maxlength="pendingAction.path.startsWith('admin-') ? 400 : 500" required autofocus class="w-full" />
           </UFormField>
+          <p v-if="pendingAction.path.endsWith('/hide')" class="text-sm text-muted">只從後台列表隱藏，已有交易和帳務紀錄會保留。</p>
+          <p v-else-if="pendingAction.path.startsWith('admin-')" class="text-sm text-muted">下架後 App 會顯示已下架的刊登一個月；已有交易和帳務紀錄會保留。</p>
           <p v-else class="text-sm text-muted">確認釋出這筆交收的物品保留？</p>
           <UAlert v-if="error" color="error" variant="soft" :title="error" />
           <div class="flex justify-end gap-2">

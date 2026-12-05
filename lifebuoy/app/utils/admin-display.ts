@@ -14,6 +14,10 @@ export const sections = {
   members: { label: '成員', icon: 'i-lucide-users', columns: [
     ['name', '顯示名稱'], ['username', '使用者名稱'], ['district', '地區'], ['role', '角色'], ['balance', '可用時間'],
   ] },
+  posts: { label: '互助刊登', icon: 'i-lucide-clipboard-list', columns: [
+    ['title', '互助內容'], ['kind', '類型'], ['author_name', '發佈者'], ['district', '地區'],
+    ['area', '地點'], ['state', '狀態'], ['created_at', '刊登時間'],
+  ] },
   services: { label: '服務配對', icon: 'i-lucide-hand-heart', columns: [
     ['title', '服務'], ['provider_name', '協助者'], ['payer_name', '受助者'],
     ['area', '地點'], ['minutes', '時數'], ['state', '狀態'], ['completed_at', '完成時間'],
@@ -22,8 +26,8 @@ export const sections = {
     ['title', '服務'], ['kind', '帳務類型'], ['minutes', '時數'], ['actor_name', '經手人'],
     ['reason', '原因'], ['created_at', '入帳時間'],
   ] },
-  items: { label: '物資', icon: 'i-lucide-package', columns: [
-    ['title', '物品'], ['wanted', '想換物品'], ['owner_name', '物主'], ['area', '地點'],
+  items: { label: '換物刊登', icon: 'i-lucide-package', columns: [
+    ['title', '物品'], ['wanted', '想換物品'], ['owner_name', '物主'], ['district', '地區'], ['area', '地點'],
     ['state', '狀態'], ['created_at', '刊登時間'],
   ] },
   exchanges: { label: '交收', icon: 'i-lucide-arrow-left-right', columns: [
@@ -50,6 +54,7 @@ const statuses: Record<string, string> = {
   unresolved: '待處理', member: '會員', admin: '管理員', settlement: '服務入帳',
   reversal: '相抵更正', service: '服務', exchange: '物品交收',
   post: '互助貼文', item: '交換刊登', chat: '光網訊息', dismissed: '已駁回', removed: '已下架',
+  request: '找支援', offer: '提供協助', free: '免費互助', published: '刊登中',
 }
 
 const auditLabels: Record<string, string> = {
@@ -61,6 +66,8 @@ const auditLabels: Record<string, string> = {
   service_dispute_restore: '恢復服務評價', exchange_dispute_restore: '恢復交收評價',
   service_dispute_exclude: '排除服務評價', exchange_dispute_exclude: '排除交收評價',
   content_report_removed: '下架遭舉報內容', content_report_ejected: '下架內容並停用帳戶', content_report_dismissed: '駁回內容舉報',
+  admin_withdraw_post: '下架互助刊登', admin_withdraw_item: '下架換物刊登',
+  admin_hide_post: '隱藏互助刊登', admin_hide_item: '隱藏換物刊登',
 }
 
 const date = new Intl.DateTimeFormat('zh-HK', {
@@ -69,6 +76,8 @@ const date = new Intl.DateTimeFormat('zh-HK', {
 })
 
 export function statusKey(section: SectionKey, row: AdminRow) {
+  if (section === 'posts') return Number(row.withdrawn) ? 'removed' : 'published'
+  if (section === 'items' && Number(row.withdrawn)) return 'removed'
   if (section === 'items') return Number(row.exchanged) ? 'completed' : row.reserved_by ? 'reserved' : 'available'
   if (section === 'disputes') return String(row.outcome ?? 'unresolved')
   if (section === 'exchanges' && row.state === 'reserved' && Number(row.expired)) return 'expired'
