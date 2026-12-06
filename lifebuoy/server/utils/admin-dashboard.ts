@@ -58,8 +58,9 @@ export async function adminMemberPage(db: Db, actor: Actor, input: Record<string
 export async function adminDashboard(db: Db, actor: Actor) {
   const scope = [actor.community_id]
   const disputeDistricts = adminDisputeDistrictIds(actor)
-  const [[community], members, services, ledger, posts, items, exchanges, disputes, audit, districts, reports] = await Promise.all([
+  const [[community], [settings], members, services, ledger, posts, items, exchanges, disputes, audit, districts, reports] = await Promise.all([
     rows<{ name: string }>(db, 'SELECT name FROM communities WHERE id=?', scope),
+    rows<{ show_withdrawn_listings: number }>(db, 'SELECT show_withdrawn_listings FROM app_settings WHERE id=1'),
     rows(db, `SELECT m.id,m.name,m.role,original.balance FROM members m
       JOIN members original ON original.community_id=COALESCE(m.origin_community_id,m.community_id) AND original.id=m.id
       WHERE m.community_id=? AND m.account_state='active' ORDER BY m.name,m.id LIMIT 100`, scope),
@@ -86,7 +87,7 @@ export async function adminDashboard(db: Db, actor: Actor) {
     rows(db, `SELECT e.id,e.offered_id,e.wanted_id,e.proposer_id,e.owner_id,e.meeting,e.state,e.expires_at,
       e.completed_at,e.expires_at<=UTC_TIMESTAMP(6) AS expired,
       offered.title AS offered_title,wanted.title AS wanted_title,p.name AS proposer_name,o.name AS owner_name
-      FROM exchanges e JOIN items offered ON (offered.community_id,offered.id)=(e.community_id,e.offered_id)
+      FROM exchanges e JOIN items offered ON (offered.community_id,offered.id)=(e.offered_community_id,e.offered_id)
       JOIN items wanted ON (wanted.community_id,wanted.id)=(e.community_id,e.wanted_id)
       JOIN members p ON (p.community_id,p.id)=(e.community_id,e.proposer_id)
       JOIN members o ON (o.community_id,o.id)=(e.community_id,e.owner_id)
@@ -98,7 +99,7 @@ export async function adminDashboard(db: Db, actor: Actor) {
       LEFT JOIN services s ON d.kind='service' AND (s.community_id,s.id)=(d.community_id,d.trade_id)
       LEFT JOIN help_posts p ON (p.community_id,p.id)=(s.community_id,s.post_id)
       LEFT JOIN exchanges e ON d.kind='exchange' AND (e.community_id,e.id)=(d.community_id,d.trade_id)
-      LEFT JOIN items o ON (o.community_id,o.id)=(e.community_id,e.offered_id)
+      LEFT JOIN items o ON (o.community_id,o.id)=(e.offered_community_id,e.offered_id)
       LEFT JOIN items w ON (w.community_id,w.id)=(e.community_id,e.wanted_id)
       WHERE d.community_id IN (${disputeDistricts.map(() => '?').join(',')})
       ORDER BY d.outcome IS NULL DESC,d.created_at DESC,d.trade_id,d.community_id LIMIT 100`, disputeDistricts),
@@ -108,7 +109,7 @@ export async function adminDashboard(db: Db, actor: Actor) {
       LEFT JOIN services s ON (s.community_id,s.id)=(a.community_id,a.target_id)
       LEFT JOIN help_posts p ON (p.community_id,p.id)=(s.community_id,s.post_id)
       LEFT JOIN exchanges e ON (e.community_id,e.id)=(a.community_id,a.target_id)
-      LEFT JOIN items o ON (o.community_id,o.id)=(e.community_id,e.offered_id)
+      LEFT JOIN items o ON (o.community_id,o.id)=(e.offered_community_id,e.offered_id)
       LEFT JOIN items w ON (w.community_id,w.id)=(e.community_id,e.wanted_id)
       LEFT JOIN help_posts removed_post ON a.action IN ('admin_withdraw_post','admin_hide_post') AND removed_post.id=a.target_id
         AND a.reason LIKE CONCAT(removed_post.community_id, ': %')
@@ -118,5 +119,6 @@ export async function adminDashboard(db: Db, actor: Actor) {
     adminMemberDistricts(db, actor),
     reportQueue(db, actor),
   ])
-  return { community: community?.name, members, services, ledger, posts, items, exchanges, disputes, audit, districts, reports }
+  if (!settings) fail(503, 'settings_unavailable')
+  return { community: community?.name, show_withdrawn_listings: Boolean(settings.show_withdrawn_listings), members, services, ledger, posts, items, exchanges, disputes, audit, districts, reports }
 }

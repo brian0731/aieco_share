@@ -7,6 +7,11 @@ datasource db {
   url      = env("NUXT_DATABASE_URL")
 }
 
+model app_settings {
+  id                      Int     @id @db.UnsignedTinyInt
+  show_withdrawn_listings Boolean @default(true)
+}
+
 model audit_log {
   id           BigInt   @id @default(autoincrement())
   community_id String   @db.VarChar(36)
@@ -47,6 +52,7 @@ model exchanges {
   community_id                                        String          @db.VarChar(36)
   id                                                  String          @db.Char(36)
   offered_id                                          String          @db.Char(36)
+  offered_community_id                                String          @db.VarChar(36)
   wanted_id                                           String          @db.Char(36)
   proposer_id                                         String          @db.VarChar(36)
   owner_id                                            String          @db.VarChar(36)
@@ -56,16 +62,30 @@ model exchanges {
   proposer_confirmed                                  Boolean         @default(false)
   owner_confirmed                                     Boolean         @default(false)
   completed_at                                        DateTime?       @db.DateTime(6)
-  items_exchanges_community_id_offered_idToitems      items           @relation("exchanges_community_id_offered_idToitems", fields: [community_id, offered_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction, map: "exchanges_ibfk_1")
+  items_exchanges_community_id_offered_idToitems      items           @relation("exchanges_community_id_offered_idToitems", fields: [offered_community_id, offered_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction, map: "exchanges_offered_item_fk")
   items_exchanges_community_id_wanted_idToitems       items           @relation("exchanges_community_id_wanted_idToitems", fields: [community_id, wanted_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction, map: "exchanges_ibfk_2")
   members_exchanges_community_id_proposer_idTomembers members         @relation("exchanges_community_id_proposer_idTomembers", fields: [community_id, proposer_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction, map: "exchanges_ibfk_3")
   members_exchanges_community_id_owner_idTomembers    members         @relation("exchanges_community_id_owner_idTomembers", fields: [community_id, owner_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction, map: "exchanges_ibfk_4")
+  exchange_contacts                                   exchange_contacts[]
 
   @@id([community_id, id])
   @@index([community_id, offered_id], map: "community_id")
+  @@index([offered_community_id, offered_id], map: "exchanges_offered_item_fk")
   @@index([community_id, wanted_id], map: "community_id_2")
   @@index([community_id, proposer_id], map: "community_id_3")
   @@index([community_id, owner_id], map: "community_id_4")
+}
+
+model exchange_contacts {
+  community_id String @db.VarChar(36)
+  exchange_id String @db.Char(36)
+  member_id String @db.VarChar(36)
+  phone String @db.VarChar(16)
+  updated_at DateTime @default(now()) @db.DateTime(6)
+  exchanges exchanges @relation(fields: [community_id, exchange_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction)
+  members members @relation(fields: [community_id, member_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction)
+  @@id([community_id, exchange_id, member_id])
+  @@index([community_id, member_id])
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
@@ -159,6 +179,7 @@ model members {
   time_journals                                         time_journals[]
   time_opening_credits                                  time_opening_credits?
   service_contacts                                      service_contacts[]
+  exchange_contacts                                     exchange_contacts[]
 
   @@id([community_id, id])
   @@index([id, origin_community_id], map: "members_account_history")
@@ -196,6 +217,7 @@ model services {
   provider_confirmed                                 Boolean         @default(false)
   state                                              services_state  @default(agreement)
   completed_at                                       DateTime?       @db.DateTime(6)
+  updated_at                                         DateTime?       @db.DateTime(6)
   help_posts                                         help_posts      @relation(fields: [community_id, post_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction, map: "services_ibfk_1")
   members_services_community_id_payer_idTomembers    members         @relation("services_community_id_payer_idTomembers", fields: [community_id, payer_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction, map: "services_ibfk_2")
   members_services_community_id_provider_idTomembers members         @relation("services_community_id_provider_idTomembers", fields: [community_id, provider_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction, map: "services_ibfk_3")

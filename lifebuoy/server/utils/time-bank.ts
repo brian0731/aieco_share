@@ -36,8 +36,8 @@ export async function publishHelp(db: PoolConnection, actor: Actor, input: Input
   requireAllowedContent(title, area)
   const duration = kind === 'free' ? null : minutes(input.minutes)
   await db.execute(
-    `INSERT INTO help_posts (community_id, id, author_id, kind, title, area, minutes)
-     VALUES (?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id = id`,
+    `INSERT INTO help_posts (community_id, id, author_id, kind, title, area, minutes, created_at)
+     VALUES (?,?,?,?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 8 HOUR) ON DUPLICATE KEY UPDATE id = id`,
     [actor.community_id, id, actor.id, kind, title, area, duration],
   )
   const [post] = await rows<HelpPost>(db, 'SELECT * FROM help_posts WHERE community_id=? AND id=? FOR UPDATE', [actor.community_id, id])
@@ -66,8 +66,8 @@ export async function matchHelp(db: PoolConnection, actor: Actor, id: string, in
   const [prior] = await rows<{ id: string }>(db, 'SELECT id FROM services WHERE community_id=? AND post_id=? LIMIT 1 FOR UPDATE', [community, id])
   const serviceId = prior ? randomUUID() : id
   await db.execute(
-    `INSERT INTO services (community_id,id,post_id,payer_id,provider_id,minutes,payer_agreed,provider_agreed)
-     VALUES (?,?,?,?,?,?,?,?)`,
+    `INSERT INTO services (community_id,id,post_id,payer_id,provider_id,minutes,payer_agreed,provider_agreed,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))`,
     [community, serviceId, id, payer, provider, post.minutes, agreed && actor.id === payer, agreed && actor.id === provider],
   )
   await audit(db, actor, 'match_service', serviceId)
@@ -93,6 +93,7 @@ export async function updateServiceContact(db: PoolConnection, actor: Actor, id:
     await db.execute(`INSERT INTO service_contacts (community_id,service_id,member_id,phone) VALUES (?,?,?,?)
       ON DUPLICATE KEY UPDATE phone=VALUES(phone),updated_at=UTC_TIMESTAMP(6)`, [actor.community_id, id, actor.id, phone])
   }
+  await db.execute('UPDATE services SET updated_at=UTC_TIMESTAMP(6) WHERE community_id=? AND id=?', [actor.community_id, id])
   return { ok: true }
 }
 
@@ -136,7 +137,7 @@ async function postJournal(db: PoolConnection, actor: Actor, service: Service, k
   }
 
   await db.execute(
-    'INSERT INTO time_journals (community_id,service_id,kind,actor_id,reason,opening_credit_repayment) VALUES (?,?,?,?,?,?)',
+    'INSERT INTO time_journals (community_id,service_id,kind,actor_id,reason,opening_credit_repayment,created_at) VALUES (?,?,?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 8 HOUR)',
     [community, service.id, kind, actor.id, reason ?? null, repayment],
   )
   for (const [owner, delta] of [[debit, -service.minutes], [credit, service.minutes]] as const) {
@@ -168,7 +169,7 @@ export async function changeService(db: PoolConnection, actor: Actor, id: string
     }
     if (service.state !== 'settled') fail(409, 'service_not_settled')
     await postJournal(db, actor, service, 'reversal', reason)
-    await db.execute("UPDATE services SET state='reversed' WHERE community_id=? AND id=?", [community, id])
+    await db.execute("UPDATE services SET state='reversed',updated_at=UTC_TIMESTAMP(6) WHERE community_id=? AND id=?", [community, id])
     await audit(db, actor, 'reverse_service', id, reason)
     return lockService(db, actor, id)
   }
@@ -176,7 +177,7 @@ export async function changeService(db: PoolConnection, actor: Actor, id: string
   if (action === 'cancel') {
     if (service.state === 'cancelled') return service
     if (service.state !== 'agreement' && service.state !== 'pending') fail(409, 'service_not_cancellable')
-    await db.execute("UPDATE services SET state='cancelled' WHERE community_id=? AND id=?", [community, id])
+    await db.execute("UPDATE services SET state='cancelled',updated_at=UTC_TIMESTAMP(6) WHERE community_id=? AND id=?", [community, id])
     await db.execute('DELETE FROM service_contacts WHERE community_id=? AND service_id=?', [community, id])
     await audit(db, actor, 'cancel_service', id)
     return lockService(db, actor, id)
@@ -209,6 +210,7 @@ export async function changeService(db: PoolConnection, actor: Actor, id: string
   } else {
     fail(404, 'unknown_action')
   }
+  await db.execute('UPDATE services SET updated_at=UTC_TIMESTAMP(6) WHERE community_id=? AND id=?', [community, id])
   await audit(db, actor, action + '_service', id)
   return lockService(db, actor, id)
 }

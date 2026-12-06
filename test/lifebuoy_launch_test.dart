@@ -96,9 +96,17 @@ void main() {
     expect(find.text('已下架的故事書'), findsOneWidget);
     expect(find.textContaining('想換 拼圖'), findsOneWidget);
     expect(find.text('提出交換'), findsNothing);
+    expect(find.text('我的交換'), findsOneWidget);
+    await tester.tap(find.text('我的交換'));
+    await tester.pumpAndSettle();
+    expect(find.text('登入查看我的交換'), findsOneWidget);
+    expect(find.text('已下架的故事書'), findsNothing);
+    await tester.tap(find.text('瀏覽物品'));
+    await tester.pumpAndSettle();
+    expect(find.text('已下架的故事書'), findsOneWidget);
   });
 
-  testWidgets('available help requests appear before other posts', (
+  testWidgets('available support offers appear before other posts', (
     tester,
   ) async {
     tester.view.devicePixelRatio = 1;
@@ -138,8 +146,44 @@ void main() {
     );
     await tester.pumpAndSettle();
     expect(
-      tester.getTopLeft(find.text('需要協助')).dy,
-      lessThan(tester.getTopLeft(find.text('提供服務')).dy),
+      tester.getTopLeft(find.text('提供服務')).dy,
+      lessThan(tester.getTopLeft(find.text('需要協助')).dy),
     );
   });
+
+  testWidgets(
+    'listing time displays stored local clock without adding eight hours',
+    (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(820, 1180);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: LifebuoyHome(
+            fetchPublicBoard: () async => {
+              'posts': <Json>[
+                {
+                  'id': 'clock-post',
+                  'title': '時間測試',
+                  'kind': 'offer',
+                  'author': '街坊',
+                  'author_id': 'author',
+                  'area': '東區',
+                  'community_id': 'hk-eastern',
+                  'minutes': 30,
+                  'created_at': '2026-12-06T18:05:07.377Z',
+                },
+              ],
+              'items': <Json>[],
+            },
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.textContaining('18:05'), findsOneWidget);
+      expect(find.textContaining('02:05'), findsNothing);
+      expect(find.textContaining('香港時間'), findsNothing);
+    },
+  );
 }

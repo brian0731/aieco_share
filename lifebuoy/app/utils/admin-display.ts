@@ -43,6 +43,7 @@ export const sections = {
 export type SectionKey = keyof typeof sections
 export type AdminDashboard = Record<SectionKey, AdminRow[]> & {
   community?: string
+  show_withdrawn_listings: boolean
   districts: { id: string, name: string, count: number }[]
 }
 export type AdminMemberPage = { members: AdminRow[], total: number, page: number }
@@ -68,6 +69,7 @@ const auditLabels: Record<string, string> = {
   content_report_removed: '下架遭舉報內容', content_report_ejected: '下架內容並停用帳戶', content_report_dismissed: '駁回內容舉報',
   admin_withdraw_post: '下架互助刊登', admin_withdraw_item: '下架換物刊登',
   admin_hide_post: '隱藏互助刊登', admin_hide_item: '隱藏換物刊登',
+  withdrawn_visibility: '更改已下架刊登顯示設定',
 }
 
 const date = new Intl.DateTimeFormat('zh-HK', {

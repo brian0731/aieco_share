@@ -130,8 +130,10 @@ class _CardActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
-      if (secondary == null || primary == null) return (primary ?? secondary)!;
-      if (constraints.maxWidth < 220 ||
+      if (secondary == null || primary == null) {
+        return SizedBox(width: double.infinity, child: (primary ?? secondary)!);
+      }
+      if (constraints.maxWidth < 300 ||
           MediaQuery.textScalerOf(context).scale(14) > 20) {
         return Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -203,11 +205,19 @@ extension _LifebuoyLists on _LifebuoyHomeState {
         : const SizedBox.shrink();
   }
 
-  String shortDate(Object? value) {
-    final date = DateTime.tryParse(value?.toString() ?? '')?.toLocal();
-    if (date == null) return '';
+  String? hongKongDateTime(Object? value) {
+    final date = exchangeHongKongTime(value);
+    return formatHongKongDateTime(date);
+  }
+
+  String? formatHongKongDateTime(DateTime? date) {
+    if (date == null) return null;
     final locale = MaterialLocalizations.of(context);
-    return '${locale.formatShortDate(date)} · ${locale.formatTimeOfDay(TimeOfDay.fromDateTime(date))}';
+    final time = locale.formatTimeOfDay(
+      TimeOfDay.fromDateTime(date),
+      alwaysUse24HourFormat: true,
+    );
+    return '${locale.formatShortDate(date)} $time';
   }
 
   bool matchesPost(String query, Json post) => matchesLifebuoySearch(query, [
@@ -223,17 +233,7 @@ extension _LifebuoyLists on _LifebuoyHomeState {
         .where((post) => postFilter == 'all' || post['kind'] == postFilter)
         .where((post) => matchesPost(query, post))
         .toList();
-    bool canHelp(Json post) =>
-        post['kind'] == 'request' &&
-        post['author_id'] != account?['id'] &&
-        post['withdrawn'] != 1 &&
-        post['withdrawn'] != true &&
-        post['matched'] != 1 &&
-        post['matched'] != true;
-    final posts = [
-      ...filtered.where(canHelp),
-      ...filtered.where((post) => !canHelp(post)),
-    ];
+    final posts = orderHelpPosts(filtered, account?['id'] as String?);
     return listPage('help-board', [
       const LifebuoyIllustration(scene: 'community', color: Color(0xffdce9dc)),
       const SizedBox(height: 10),
@@ -283,7 +283,7 @@ extension _LifebuoyLists on _LifebuoyHomeState {
         Padding(
           padding: const EdgeInsets.only(bottom: 10),
           child: Text(
-            '更新於 ${shortDate(date)}',
+            '更新於 ${hongKongDateTime(date) ?? '日期未提供'}',
             style: Theme.of(context).textTheme.labelSmall,
           ),
         ),
@@ -437,6 +437,9 @@ extension _LifebuoyLists on _LifebuoyHomeState {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text('${_districtArea(post)} · ${post['author']}'),
+          if (formatHongKongDateTime(legacyHongKongClock(post['created_at']))
+              case final String postedAt)
+            Text('刊登時間 · $postedAt'),
           const SizedBox(height: 4),
           if (withdrawn)
             const Text('此刊登已下架')
@@ -500,12 +503,12 @@ extension _LifebuoyLists on _LifebuoyHomeState {
           ]),
         )
         .toList();
-    final activeServices = matchingServices
-        .where((service) => serviceIsActive(service))
-        .toList();
-    final history = matchingServices
-        .where((service) => !serviceIsActive(service))
-        .toList();
+    final activeServices = orderServicesByUpdate(
+      matchingServices.where(serviceIsActive),
+    );
+    final history = orderServicesByUpdate(
+      matchingServices.where((service) => !serviceIsActive(service)),
+    );
     final entries = list('entries')
         .where(
           (entry) =>
@@ -579,15 +582,18 @@ extension _LifebuoyLists on _LifebuoyHomeState {
         ),
         const SizedBox(height: 14),
       ] else ...[
-        SegmentedButton<_TimeTab>(
-          showSelectedIcon: false,
-          segments: const [
-            ButtonSegment(value: _TimeTab.services, label: Text('我的服務')),
-            ButtonSegment(value: _TimeTab.entries, label: Text('收支明細')),
-            ButtonSegment(value: _TimeTab.members, label: Text('成員')),
-          ],
-          selected: {timeTab},
-          onSelectionChanged: (value) => selectTimeTab(value.single),
+        SizedBox(
+          width: double.infinity,
+          child: SegmentedButton<_TimeTab>(
+            showSelectedIcon: false,
+            segments: const [
+              ButtonSegment(value: _TimeTab.services, label: Text('我的服務')),
+              ButtonSegment(value: _TimeTab.entries, label: Text('收支明細')),
+              ButtonSegment(value: _TimeTab.members, label: Text('成員')),
+            ],
+            selected: {timeTab},
+            onSelectionChanged: (value) => selectTimeTab(value.single),
+          ),
         ),
         const SizedBox(height: 14),
       ],
@@ -666,7 +672,14 @@ extension _LifebuoyLists on _LifebuoyHomeState {
       icon: credit ? Icons.south_west : Icons.north_east,
       label: title == null ? null : label,
       title: title ?? label,
-      details: Text(shortDate(entry['created_at'])),
+      details: Text(
+        (entry['kind'] == 'opening_credit'
+                ? hongKongDateTime(entry['created_at'])
+                : formatHongKongDateTime(
+                    legacyHongKongClock(entry['created_at']),
+                  )) ??
+            '日期未提供',
+      ),
       action: _Amount(
         _signedMinutes(delta.abs(), credit: credit),
         credit: credit,
@@ -706,6 +719,19 @@ extension _LifebuoyLists on _LifebuoyHomeState {
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           if (partner != null && partner.isNotEmpty) Text('對方 · $partner'),
+          Text(
+            '更新時間 · ${hongKongDateTime(service['updated_at'] ?? service['completed_at']) ?? '日期未提供'}',
+          ),
+          if (service['completed_at'] != null)
+            Text(
+              '交易時間 · ${hongKongDateTime(service['completed_at']) ?? '日期未提供'}',
+            )
+          else if (pending)
+            const Text('交易時間 · 入帳後顯示')
+          else if (state == 'cancelled')
+            const Text('交易時間 · 未入帳')
+          else
+            const Text('交易時間 · 日期未提供'),
           if (state == 'cancelled' || state == 'reversed')
             Text('原定 $amount')
           else
@@ -732,42 +758,6 @@ extension _LifebuoyLists on _LifebuoyHomeState {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 if (pending)
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 4,
-                    children: [
-                      OutlinedButton.icon(
-                        onPressed: busy
-                            ? null
-                            : () => editServiceContact(service),
-                        icon: const Icon(
-                          Icons.contact_phone_outlined,
-                          size: 18,
-                        ),
-                        label: Text(
-                          service['my_contact'] == null
-                              ? '分享電話／WhatsApp'
-                              : '修改電話',
-                        ),
-                      ),
-                      if (service['partner_contact']
-                          case final String phone) ...[
-                        OutlinedButton.icon(
-                          onPressed: () =>
-                              openServiceContact(phone, whatsapp: false),
-                          icon: const Icon(Icons.phone_outlined, size: 18),
-                          label: const Text('致電'),
-                        ),
-                        OutlinedButton.icon(
-                          onPressed: () =>
-                              openServiceContact(phone, whatsapp: true),
-                          icon: const Icon(Icons.chat_outlined, size: 18),
-                          label: const Text('WhatsApp'),
-                        ),
-                      ],
-                    ],
-                  ),
-                if (pending)
                   _CardActions(
                     secondary: OutlinedButton(
                       onPressed: busy ? null : () => cancelService(service),
@@ -786,13 +776,55 @@ extension _LifebuoyLists on _LifebuoyHomeState {
                             child: Text(action == 'agree' ? '接受配對' : '確認完成'),
                           ),
                   ),
+                if (pending) ...[
+                  const SizedBox(height: 8),
+                  contactActions(service, resource: 'services'),
+                ],
                 tradeActions('services', service),
               ],
             ),
     );
   }
 
-  Future<void> editServiceContact(Json service) async {
+  Widget contactActions(Json trade, {required String resource}) {
+    final partner = trade['partner_contact'];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        OutlinedButton.icon(
+          onPressed: busy
+              ? null
+              : () => editServiceContact(trade, resource: resource),
+          icon: const Icon(Icons.contact_phone_outlined, size: 18),
+          label: Text(trade['my_contact'] == null ? '分享電話／WhatsApp' : '修改電話'),
+        ),
+        if (partner is String && partner.isNotEmpty) ...[
+          const SizedBox(height: 8),
+          _CardActions(
+            secondary: OutlinedButton.icon(
+              onPressed: busy
+                  ? null
+                  : () => openServiceContact(partner, whatsapp: false),
+              icon: const Icon(Icons.phone_outlined, size: 18),
+              label: const Text('致電'),
+            ),
+            primary: OutlinedButton.icon(
+              onPressed: busy
+                  ? null
+                  : () => openServiceContact(partner, whatsapp: true),
+              icon: const Icon(Icons.chat_outlined, size: 18),
+              label: const Text('WhatsApp'),
+            ),
+          ),
+        ],
+      ],
+    );
+  }
+
+  Future<void> editServiceContact(
+    Json service, {
+    String resource = 'services',
+  }) async {
     final controller = TextEditingController(
       text: service['my_contact'] as String? ?? '',
     );
@@ -806,7 +838,11 @@ extension _LifebuoyLists on _LifebuoyHomeState {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const Text('只會分享給這項服務的對方。服務結束或取消後會清除。'),
+              Text(
+                resource == 'exchanges'
+                    ? '只會分享給這項交換的對方。交換完成或取消後會清除。'
+                    : '只會分享給這項服務的對方。服務結束或取消後會清除。',
+              ),
               TextFormField(
                 controller: controller,
                 keyboardType: TextInputType.phone,
@@ -848,7 +884,7 @@ extension _LifebuoyLists on _LifebuoyHomeState {
     controller.dispose();
     if (value == null || !mounted) return;
     await run(
-      () => mutate('services/${service['id']}/contact', {'phone': value}),
+      () => mutate('$resource/${service['id']}/contact', {'phone': value}),
     );
   }
 

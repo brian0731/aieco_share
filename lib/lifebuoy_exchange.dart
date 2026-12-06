@@ -1,5 +1,7 @@
 part of 'main.dart';
 
+enum _ExchangeTab { browse, mine }
+
 extension _ExchangePages on _LifebuoyHomeState {
   Future<List<String>?> fields(String heading, List<String> labels) async {
     final form = GlobalKey<FormState>();
@@ -59,7 +61,12 @@ extension _ExchangePages on _LifebuoyHomeState {
   Future<void> propose(Json wanted) async {
     final items = list('items')
         .where(
-          (item) => item['owner_id'] == account?['id'] && !_isReserved(item),
+          (item) =>
+              item['owner_id'] == account?['id'] &&
+              item['community_id'] == account?['community_id'] &&
+              !_isReserved(item) &&
+              item['withdrawn'] != 1 &&
+              item['withdrawn'] != true,
         )
         .toList();
     final form = GlobalKey<FormState>();
@@ -127,9 +134,12 @@ extension _ExchangePages on _LifebuoyHomeState {
         'id': newId(),
         'offered': offered!['id'],
         'wanted': wanted['id'],
+        'community_id': wanted['community_id'],
+        'offered_community_id': offered!['community_id'],
         'meeting': meeting,
       }),
     );
+    if (mounted && error == null) selectExchangeTab(_ExchangeTab.mine);
   }
 
   bool _isReserved(Json item) =>
@@ -147,15 +157,16 @@ extension _ExchangePages on _LifebuoyHomeState {
           ]),
         )
         .toList();
-    final exchanges = list('exchanges')
-        .where(
-          (exchange) => matchesLifebuoySearch(query, [
-            exchange['offered_title'],
-            exchange['wanted_title'],
-            exchange['meeting'],
-          ]),
-        )
-        .toList();
+    final exchanges = orderExchanges(
+      list('exchanges').where(
+        (exchange) => matchesLifebuoySearch(query, [
+          exchange['offered_title'],
+          exchange['wanted_title'],
+          exchange['meeting'],
+        ]),
+      ),
+      account?['id'] as String?,
+    );
     return listPage('exchange-board', [
       const LifebuoyIllustration(scene: 'exchange', color: Color(0xfff2dfca)),
       const SizedBox(height: 10),
@@ -174,107 +185,158 @@ extension _ExchangePages on _LifebuoyHomeState {
         ],
       ),
       const SizedBox(height: 12),
+      SizedBox(
+        width: double.infinity,
+        child: SegmentedButton<_ExchangeTab>(
+          showSelectedIcon: false,
+          segments: const [
+            ButtonSegment(value: _ExchangeTab.browse, label: Text('瀏覽物品')),
+            ButtonSegment(value: _ExchangeTab.mine, label: Text('我的交換')),
+          ],
+          selected: {exchangeTab},
+          onSelectionChanged: (value) => selectExchangeTab(value.single),
+        ),
+      ),
+      const SizedBox(height: 14),
       LifebuoySearchField(
         controller: exchangeSearch,
-        label: '搜尋物品、地區或交收地點',
+        label: exchangeTab == _ExchangeTab.browse ? '搜尋物品、地區或交收地點' : '搜尋我的交換',
         onChanged: updateSearch,
       ),
       const SizedBox(height: 12),
-      if (account == null) publicBoardStatus(),
-      if (items.isEmpty && !busy && home != null)
-        emptyList(
-          Icons.inventory_2_outlined,
-          searching ? '找不到符合的物品' : '目前沒有可瀏覽的物品',
+      if (exchangeTab == _ExchangeTab.mine && account == null)
+        OutlinedButton.icon(
+          onPressed: busy ? null : signin,
+          icon: const Icon(Icons.login),
+          label: const Text('登入查看我的交換'),
         ),
-      for (final item in items)
-        _ListCard(
-          icon: Icons.inventory_2_outlined,
-          title: item['title'].toString(),
-          menu:
-              item['withdrawn'] == 1 ||
-                  item['withdrawn'] == true ||
-                  item['owner_id'] == account?['id']
-              ? null
-              : listingSafetyMenu(item, item: true),
-          label: item['withdrawn'] == 1 || item['withdrawn'] == true
-              ? '已下架'
-              : _isReserved(item)
-              ? '已保留'
-              : item['owner_id'] == account?['id']
-              ? '我的物品'
-              : '可交換',
-          details: Text(
-            '想換 ${item['wanted']} · ${_districtArea(item)}'
-            '${item['withdrawn'] == 1 || item['withdrawn'] == true
-                ? '\n此刊登已下架'
-                : account != null && item['community_id'] != account?['community_id'] && item['owner_id'] != account?['id']
-                ? '\n可瀏覽跨區物品，跨區交換暫未開放'
-                : ''}',
-          ),
-          action:
-              item['withdrawn'] == 1 ||
-                  item['withdrawn'] == true ||
-                  _isReserved(item) ||
-                  item['owner_id'] == account?['id'] ||
-                  (account != null &&
-                      item['community_id'] != account?['community_id'])
-              ? null
-              : FilledButton.tonalIcon(
-                  onPressed: busy
-                      ? null
-                      : account == null
-                      ? signin
-                      : () => propose(item),
-                  icon: const Icon(Icons.swap_horiz),
-                  label: const Text('提出交換'),
-                ),
-        ),
-      if (account != null) ...[
-        const SizedBox(height: 16),
+      if (exchangeTab == _ExchangeTab.mine && account != null) ...[
         sectionTitle('我的交換'),
         if (exchanges.isEmpty)
           emptyList(Icons.swap_horiz, searching ? '找不到符合的交換提案' : '暫無交換提案'),
       ],
-      for (final exchange in exchanges) ...[
-        _ListCard(
-          icon: Icons.swap_horiz,
-          title: '${exchange['offered_title']} ⇄ ${exchange['wanted_title']}',
-          label: switch (exchange['state']) {
-            'proposed' => '待接受',
-            'reserved' when exchange['expired'] == 1 => '保留已到期',
-            'reserved' =>
-              '待交收（${exchange['proposer_confirmed'] + exchange['owner_confirmed']}／2 已確認）',
-            'completed' => '已完成',
-            _ => '已取消',
-          },
-          details: Text(exchange['meeting'].toString()),
-          action: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              if (exchange['state'] == 'proposed' ||
-                  exchange['state'] == 'reserved')
-                _CardActions(
-                  secondary: exchangeAction(exchange, 'cancel', '取消交換'),
-                  primary:
-                      exchange['state'] == 'proposed' &&
-                          exchange['owner_id'] == account?['id']
-                      ? exchangeAction(exchange, 'accept', '接受交換')
-                      : exchange['state'] == 'reserved' &&
-                            exchange['expired'] != 1 &&
-                            exchange['expired'] != true &&
-                            exchange[exchange['owner_id'] == account?['id']
-                                    ? 'owner_confirmed'
-                                    : 'proposer_confirmed'] ==
-                                0
-                      ? exchangeAction(exchange, 'handoff', '確認交收')
-                      : null,
-                ),
-              tradeActions('exchanges', exchange),
-            ],
+      if (exchangeTab == _ExchangeTab.mine && account != null)
+        for (final exchange in exchanges) ...[
+          _ListCard(
+            icon: Icons.swap_horiz,
+            title: '${exchange['offered_title']} ⇄ ${exchange['wanted_title']}',
+            label: switch (exchange['state']) {
+              'proposed' => '待接受',
+              'reserved' when exchange['expired'] == 1 => '保留已到期',
+              'reserved' =>
+                '待交收（${exchange['proposer_confirmed'] + exchange['owner_confirmed']}／2 已確認）',
+              'completed' => '已完成',
+              _ => '已取消',
+            },
+            details: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(exchange['meeting'].toString()),
+                if (exchange['state'] == 'completed')
+                  Text(exchangeCompletedLabel(exchange['completed_at'])),
+                if (exchange['state'] == 'proposed')
+                  const Text('雙方同意交換後，可在這裏分享電話／WhatsApp。'),
+                if (exchange['state'] == 'reserved' &&
+                    exchange['expired'] != 1 &&
+                    exchange['expired'] != true) ...[
+                  Text(
+                    exchange['my_contact'] == null
+                        ? '你尚未分享聯絡電話'
+                        : '你的聯絡電話 · ${exchange['my_contact']}',
+                  ),
+                  SelectableText(
+                    exchange['partner_contact'] == null
+                        ? '對方尚未分享聯絡電話'
+                        : '對方電話 · ${exchange['partner_contact']}',
+                  ),
+                ],
+              ],
+            ),
+            action: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                if (exchange['state'] == 'proposed' ||
+                    exchange['state'] == 'reserved')
+                  _CardActions(
+                    secondary: exchangeAction(exchange, 'cancel', '取消交換'),
+                    primary:
+                        exchange['state'] == 'proposed' &&
+                            exchange['owner_id'] == account?['id']
+                        ? exchangeAction(exchange, 'accept', '接受交換')
+                        : exchange['state'] == 'reserved' &&
+                              exchange['expired'] != 1 &&
+                              exchange['expired'] != true &&
+                              exchange[exchange['owner_id'] == account?['id']
+                                      ? 'owner_confirmed'
+                                      : 'proposer_confirmed'] ==
+                                  0
+                        ? exchangeAction(exchange, 'handoff', '確認交收')
+                        : null,
+                  ),
+                if (exchange['state'] == 'reserved' &&
+                    exchange['expired'] != 1 &&
+                    exchange['expired'] != true) ...[
+                  const SizedBox(height: 8),
+                  contactActions(exchange, resource: 'exchanges'),
+                ],
+                tradeActions('exchanges', exchange),
+              ],
+            ),
           ),
+        ],
+      if (exchangeTab == _ExchangeTab.browse && account == null)
+        publicBoardStatus(),
+      if (exchangeTab == _ExchangeTab.browse &&
+          items.isEmpty &&
+          !busy &&
+          home != null)
+        emptyList(
+          Icons.inventory_2_outlined,
+          searching ? '找不到符合的物品' : '目前沒有可瀏覽的物品',
         ),
-      ],
+      if (exchangeTab == _ExchangeTab.browse)
+        for (final item in items)
+          _ListCard(
+            icon: Icons.inventory_2_outlined,
+            title: item['title'].toString(),
+            menu:
+                item['withdrawn'] == 1 ||
+                    item['withdrawn'] == true ||
+                    item['owner_id'] == account?['id']
+                ? null
+                : listingSafetyMenu(item, item: true),
+            label: item['withdrawn'] == 1 || item['withdrawn'] == true
+                ? '已下架'
+                : _isReserved(item)
+                ? '已保留'
+                : item['owner_id'] == account?['id']
+                ? '我的物品'
+                : '可交換',
+            details: Text(
+              '想換 ${item['wanted']} · ${_districtArea(item)}'
+              '${item['withdrawn'] == 1 || item['withdrawn'] == true ? '\n此刊登已下架' : ''}',
+            ),
+            action:
+                item['withdrawn'] == 1 ||
+                    item['withdrawn'] == true ||
+                    _isReserved(item) ||
+                    item['owner_id'] == account?['id']
+                ? null
+                : FilledButton.tonalIcon(
+                    onPressed: busy
+                        ? null
+                        : account == null
+                        ? signin
+                        : () => propose(item),
+                    icon: const Icon(Icons.swap_horiz),
+                    label: const Text('提出交換'),
+                  ),
+          ),
     ]);
+  }
+
+  String exchangeCompletedLabel(Object? value) {
+    return '已交收 · ${hongKongDateTime(value) ?? '日期未提供'}';
   }
 
   Widget exchangeAction(Json exchange, String action, String label) {

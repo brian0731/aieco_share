@@ -145,6 +145,7 @@ const errorText: Record<string, string> = {
   report_not_found: '找不到這筆內容舉報。',
   content_not_found: '找不到這筆刊登，請重新整理。',
   invalid_district: '無法處理此地區的刊登。',
+  settings_unavailable: '無法讀取顯示設定，請檢查資料庫更新。',
   listing_not_withdrawn: '請先下架刊登，再從後台列表刪除。',
 }
 
@@ -217,8 +218,8 @@ function actions(key: SectionKey, row: AdminRow): DropdownMenuItem[] {
     }) })
   }
   if ((key === 'posts' || key === 'items') && Number(row.withdrawn)) {
-    items.push({ label: '從後台列表刪除', icon: 'i-lucide-trash-2', onSelect: () => prepare({
-      label: '從後台列表刪除', subject: displayValue(key, row, 'title'),
+    items.push({ label: '從後台及 App 隱藏', icon: 'i-lucide-eye-off', onSelect: () => prepare({
+      label: '從後台及 App 隱藏', subject: displayValue(key, row, 'title'),
       path: `admin-${key}/${row.id}/hide`, body: { community_id: String(row.community_id) }, needsReason: true,
     }) })
   }
@@ -339,6 +340,16 @@ useHead({ title: '社區救生圈管理', htmlAttrs: { lang: 'zh-Hant-HK' } })
           <UAlert v-if="error && !actionOpen" color="error" variant="soft" :title="error" />
           <UAlert v-if="notice" color="success" variant="soft" :title="notice" />
 
+          <section v-if="!section || section === 'posts' || section === 'items'" class="flex flex-wrap items-center justify-between gap-3 border-b border-default px-1 pb-4" aria-label="App 刊登顯示設定">
+            <div>
+              <p class="font-semibold">App 顯示已下架項目</p>
+              <p class="text-sm text-muted">適用於社區互助及物品交換，一個月後自動隱藏。</p>
+            </div>
+            <USwitch :model-value="dashboard.show_withdrawn_listings" :disabled="busy"
+              aria-label="App 顯示已下架項目"
+              @update:model-value="value => load({ label: 'App 顯示設定', subject: '', path: 'admin-settings/withdrawn-visibility', body: { visible: String(value) } })" />
+          </section>
+
           <template v-if="!section">
             <section aria-label="社區總覽" class="grid grid-cols-2 divide-default rounded-lg border border-default bg-default xl:grid-cols-4 xl:divide-x">
               <button v-for="card in summary" :key="card.to" type="button"
@@ -434,7 +445,7 @@ useHead({ title: '社區救生圈管理', htmlAttrs: { lang: 'zh-Hant-HK' } })
           <UFormField v-if="pendingAction.needsReason" label="處理原因" required>
             <UTextarea v-model="reason" :maxlength="pendingAction.path.startsWith('admin-') ? 400 : 500" required autofocus class="w-full" />
           </UFormField>
-          <p v-if="pendingAction.path.endsWith('/hide')" class="text-sm text-muted">只從後台列表隱藏，已有交易和帳務紀錄會保留。</p>
+          <p v-if="pendingAction.path.endsWith('/hide')" class="text-sm text-muted">從後台及 App 列表一併隱藏，已有交易和帳務紀錄會保留。</p>
           <p v-else-if="pendingAction.path.startsWith('admin-')" class="text-sm text-muted">下架後 App 會顯示已下架的刊登一個月；已有交易和帳務紀錄會保留。</p>
           <p v-else class="text-sm text-muted">確認釋出這筆交收的物品保留？</p>
           <UAlert v-if="error" color="error" variant="soft" :title="error" />

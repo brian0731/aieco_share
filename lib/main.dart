@@ -14,10 +14,13 @@ import 'package:url_launcher/url_launcher.dart';
 
 import 'lifebuoy_chat.dart';
 import 'lifebuoy_chat_history.dart';
+import 'lifebuoy_exchange_order.dart';
 import 'lifebuoy_illustration.dart';
+import 'lifebuoy_post_order.dart';
 import 'lifebuoy_lightmesh_banner.dart';
 import 'lifebuoy_rating.dart';
 import 'lifebuoy_search.dart';
+import 'lifebuoy_service_order.dart';
 
 part 'lifebuoy_districts.dart';
 part 'lifebuoy_exchange.dart';
@@ -152,14 +155,22 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
   bool boardLoading = true;
   bool boardUnavailable = false;
   Future<void>? boardRequest;
+  Timer? exchangeRefreshTimer;
+  bool exchangeRefreshInFlight = false;
+  int homeRevision = 0;
   int chatRevision = 0;
   final chatHistory = LifebuoyChatHistory(relayUrl: LifebuoyChat.relay);
   int tab = 0;
   String postFilter = 'all';
   _TimeTab timeTab = _TimeTab.services;
+  _ExchangeTab exchangeTab = _ExchangeTab.browse;
 
   void selectPostFilter(String value) => setState(() => postFilter = value);
   void selectTimeTab(_TimeTab value) => setState(() => timeTab = value);
+  void selectExchangeTab(_ExchangeTab value) => setState(() {
+    exchangeTab = value;
+    exchangeSearch.clear();
+  });
   void openTimeBankServices() => setState(() {
     tab = 1;
     timeTab = _TimeTab.services;
@@ -175,10 +186,14 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
     if (biometricPlatform) unawaited(checkBiometricSession());
     unawaited(loadPublicBoard());
     unawaited(restoreBlockedMembers());
+    exchangeRefreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
+      unawaited(refreshExchangeInBackground());
+    });
   }
 
   @override
   void dispose() {
+    exchangeRefreshTimer?.cancel();
     title.dispose();
     area.dispose();
     duration.dispose();
@@ -308,11 +323,40 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
   }
 
   Future<void> refresh() async {
+    homeRevision++;
     if (activeToken == null) return loadPublicBoard();
     final session = activeToken;
     final current = await api('home');
     if (activeToken != session) return;
     if (mounted) setState(() => home = current);
+  }
+
+  Future<void> refreshExchangeInBackground() async {
+    final session = activeToken;
+    if (!mounted ||
+        tab != 2 ||
+        session == null ||
+        busy ||
+        exchangeRefreshInFlight) {
+      return;
+    }
+    exchangeRefreshInFlight = true;
+    final revision = homeRevision;
+    try {
+      final current = await api('home');
+      if (!mounted ||
+          tab != 2 ||
+          activeToken != session ||
+          busy ||
+          revision != homeRevision) {
+        return;
+      }
+      setState(() => home = current);
+    } catch (_) {
+      // Keep the current list visible and retry on the next refresh.
+    } finally {
+      exchangeRefreshInFlight = false;
+    }
   }
 
   Future<void> loadPublicBoard() =>
@@ -599,6 +643,7 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
   }
 
   Future<void> mutate(String path, Json data) async {
+    homeRevision++;
     await api(path, data);
     await refresh();
   }
@@ -711,6 +756,7 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
       onDestinationSelected: (value) {
         FocusScope.of(context).unfocus();
         setState(() => tab = value);
+        if (value == 2) unawaited(refreshExchangeInBackground());
       },
       destinations: const [
         NavigationDestination(

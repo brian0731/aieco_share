@@ -1,6 +1,6 @@
 import { authenticate, audit, bearerDigest, boundedText, database, fail, jsonInput, lockMembership, memberDistricts, rows, transaction, uuid, type Db } from '../../utils/database'
 import { changeService, matchHelp, publishHelp, updateServiceContact } from '../../utils/time-bank'
-import { changeExchange, proposeExchange, publishItem } from '../../utils/exchange'
+import { changeExchange, proposeExchange, publishItem, updateExchangeContact } from '../../utils/exchange'
 import { changeRating, memberReputations, reputation } from '../../utils/ratings'
 import { loginMember, loginRateLimit, registerMember } from '../../utils/member-auth'
 import { hongKongDistrictIds } from '../../utils/districts'
@@ -12,19 +12,21 @@ import { checkChatModeration, prepareMemberMessage } from '../../utils/member-ch
 async function publicBoard(db: Db, communities: readonly string[]) {
   const districtParameters = communities.map(() => '?').join(',')
   const [posts, items] = await Promise.all([
-    rows(db, `SELECT p.id,p.community_id,p.kind,p.title,p.area,p.minutes,p.withdrawn,
+    rows(db, `SELECT p.id,p.community_id,p.kind,p.title,p.area,p.minutes,p.withdrawn,p.created_at,
       p.author_id,m.name AS author,COALESCE(m.origin_community_id,m.community_id) AS author_origin,
       (SELECT s.state FROM services s WHERE s.community_id=p.community_id AND s.post_id=p.id AND s.state<>'cancelled' LIMIT 1) AS match_state,
       EXISTS(SELECT 1 FROM services s WHERE s.community_id=p.community_id AND s.post_id=p.id AND s.state<>'cancelled') AS matched
       FROM help_posts p JOIN members m ON (m.community_id,m.id)=(p.community_id,p.author_id)
       WHERE p.community_id IN (${districtParameters}) AND m.account_state='active'
-        AND (p.withdrawn=FALSE OR p.public_withdrawn_at > UTC_TIMESTAMP(6) - INTERVAL 1 MONTH)
+        AND (p.withdrawn=FALSE OR (p.admin_hidden=FALSE AND p.public_withdrawn_at > UTC_TIMESTAMP(6) - INTERVAL 1 MONTH
+          AND (SELECT show_withdrawn_listings FROM app_settings WHERE id=1)=TRUE))
       ORDER BY COALESCE(p.public_withdrawn_at,p.created_at) DESC,p.community_id,p.id DESC`, [...communities]),
     rows(db, `SELECT i.id,i.community_id,i.owner_id,i.title,i.wanted,i.area,i.withdrawn,
       (i.reserved_by IS NOT NULL) AS reserved,COALESCE(m.origin_community_id,m.community_id) AS owner_origin,m.name AS owner
       FROM items i JOIN members m ON (m.community_id,m.id)=(i.community_id,i.owner_id)
       WHERE i.community_id IN (${districtParameters}) AND m.account_state='active'
-        AND (i.withdrawn=FALSE AND i.exchanged=0 OR i.withdrawn=TRUE AND i.public_withdrawn_at > UTC_TIMESTAMP(6) - INTERVAL 1 MONTH)
+        AND (i.withdrawn=FALSE AND i.exchanged=0 OR i.withdrawn=TRUE AND i.admin_hidden=FALSE AND i.public_withdrawn_at > UTC_TIMESTAMP(6) - INTERVAL 1 MONTH
+          AND (SELECT show_withdrawn_listings FROM app_settings WHERE id=1)=TRUE)
       ORDER BY COALESCE(i.public_withdrawn_at,i.created_at) DESC,i.community_id,i.id DESC`, [...communities]),
   ])
   return { posts, items, fetchedAt: new Date().toISOString() }
@@ -94,7 +96,7 @@ export default defineEventHandler(async (event) => {
             AND active_member.account_state='active'
             AND COALESCE(active_member.origin_community_id,active_member.community_id)=IF(s.payer_id=?,COALESCE(provider.origin_community_id,provider.community_id),COALESCE(payer.origin_community_id,payer.community_id)))
         WHERE s.community_id IN (${scope}) AND (s.payer_id=? OR s.provider_id=?)
-        ORDER BY p.created_at DESC,s.id DESC LIMIT 100`, [actor.id, actor.id, actor.id, ...districts, actor.id, actor.id]),
+        ORDER BY s.updated_at IS NULL, s.updated_at DESC,s.id DESC LIMIT 100`, [actor.id, actor.id, actor.id, ...districts, actor.id, actor.id]),
       rows<{ delta: number | string, entry_order: number }>(db, `SELECT e.service_id,e.kind,e.delta,j.created_at,p.title,0 AS entry_order
         FROM time_entries e JOIN time_journals j USING(community_id,service_id,kind)
         JOIN services s ON (s.community_id,s.id)=(e.community_id,e.service_id)
@@ -114,11 +116,18 @@ export default defineEventHandler(async (event) => {
         [...districts, actor.id, ...districts, actor.id, origin, actor.id]),
       memberReputations(db, community),
       rows(db, `SELECT e.*,e.expires_at<=UTC_TIMESTAMP(6) AS expired,
-        o.title AS offered_title,w.title AS wanted_title FROM exchanges e
-        JOIN items o ON (o.community_id,o.id)=(e.community_id,e.offered_id)
+        o.title AS offered_title,w.title AS wanted_title,own_contact.phone AS my_contact,other_contact.phone AS partner_contact FROM exchanges e
+        JOIN items o ON (o.community_id,o.id)=(e.offered_community_id,e.offered_id)
         JOIN items w ON (w.community_id,w.id)=(e.community_id,e.wanted_id)
+        LEFT JOIN exchange_contacts own_contact ON (own_contact.community_id,own_contact.exchange_id,own_contact.member_id)=(e.community_id,e.id,?) AND e.state='reserved' AND e.expires_at>UTC_TIMESTAMP(6)
+        LEFT JOIN exchange_contacts other_contact ON (other_contact.community_id,other_contact.exchange_id)=(e.community_id,e.id)
+          AND other_contact.member_id=IF(e.proposer_id=?,e.owner_id,e.proposer_id) AND e.state='reserved' AND e.expires_at>UTC_TIMESTAMP(6)
+          AND EXISTS (SELECT 1 FROM members cm JOIN members active ON active.id=cm.id
+            AND COALESCE(active.origin_community_id,active.community_id)=COALESCE(cm.origin_community_id,cm.community_id)
+            AND active.account_state='active' WHERE cm.community_id=e.community_id AND cm.id=other_contact.member_id)
         WHERE e.community_id IN (${scope}) AND (e.proposer_id=? OR e.owner_id=?)
-        ORDER BY e.id LIMIT 100`, [...districts, actor.id, actor.id]),
+        ORDER BY CASE e.state WHEN 'proposed' THEN 0 WHEN 'reserved' THEN 1 WHEN 'completed' THEN 2 ELSE 3 END,
+          e.completed_at DESC,e.id DESC LIMIT 100`, [actor.id, actor.id, ...districts, actor.id, actor.id]),
       rows(db, `SELECT kind,trade_id,stars FROM ratings WHERE community_id IN (${scope}) AND reviewer_id=? LIMIT 200`, [...districts, actor.id]),
       rows(db, `SELECT d.kind,d.trade_id,d.reason,d.outcome,d.resolution_reason FROM disputes d
         LEFT JOIN services s ON d.kind='service' AND (s.community_id,s.id)=(d.community_id,d.trade_id)
@@ -136,6 +145,24 @@ export default defineEventHandler(async (event) => {
   }
   if (event.method !== 'POST') fail(404, 'unknown_route')
   const input = await jsonInput(event, resource === 'reports' && !id ? 32768 : undefined)
+  if (resource === 'admin-settings' && id === 'withdrawn-visibility' && !action) {
+    if (actor.role !== 'admin') fail(403, 'admin_required')
+    if (input.visible !== 'true' && input.visible !== 'false') fail(400, 'invalid_visibility')
+    const visible = input.visible === 'true'
+    return transaction(db, async conn => {
+      await lockMembership(conn, actor)
+      const current = await authenticate(event, conn)
+      if (current.id !== actor.id || current.community_id !== community || current.role !== 'admin') fail(401, 'invalid_token')
+      const [settings] = await rows<{ show_withdrawn_listings: number }>(conn,
+        'SELECT show_withdrawn_listings FROM app_settings WHERE id=1 FOR UPDATE')
+      if (!settings) fail(503, 'settings_unavailable')
+      if (Boolean(settings.show_withdrawn_listings) !== visible) {
+        await conn.execute('UPDATE app_settings SET show_withdrawn_listings=? WHERE id=1', [visible])
+        await audit(conn, actor, 'withdrawn_visibility', 'app_settings', visible ? '顯示已下架刊登' : '隱藏已下架刊登')
+      }
+      return { visible }
+    })
+  }
   if ((resource === 'admin-posts' || resource === 'admin-items') && id && (action === 'withdraw' || action === 'hide')) {
     if (actor.role !== 'admin') fail(403, 'admin_required')
     const district = input.community_id
@@ -201,7 +228,19 @@ export default defineEventHandler(async (event) => {
         return matchHelp(conn, { ...actor, community_id: target }, uuid(id), input)
       }
       if (resource === 'items' && !id) return publishItem(conn, actor, input)
-      if (resource === 'exchanges' && !id) return proposeExchange(conn, actor, input)
+      if (resource === 'exchanges' && !id) {
+        const target = input.community_id ?? community
+        if (typeof target !== 'string' || ![...hongKongDistrictIds, 'demo', community].includes(target)) fail(400, 'invalid_district')
+        if (input.offered_community_id !== undefined && input.offered_community_id !== community) fail(400, 'invalid_district')
+        if (target !== community) {
+          const origin = member.origin_community_id ?? member.community_id
+          const [existing] = await rows<{ origin_community_id: string | null, account_state: string }>(conn,
+            'SELECT origin_community_id,account_state FROM members WHERE community_id=? AND id=? FOR UPDATE', [target, member.id])
+          if (existing && ((existing.origin_community_id ?? target) !== origin || existing.account_state !== 'moved')) fail(409, 'district_conflict')
+          if (!existing) await conn.execute("INSERT INTO members (community_id,id,name,role,origin_community_id,account_state) VALUES (?,?,?,'member',?,'moved')", [target, member.id, member.name, origin])
+        }
+        return proposeExchange(conn, { ...actor, community_id: target }, { ...input, offered_community_id: community })
+      }
       fail(404, 'unknown_route')
     })
   }
@@ -229,11 +268,11 @@ export default defineEventHandler(async (event) => {
     }
   }
   return transaction(db, async conn => {
-    if (kind === 'service' && action === 'contact') {
+    if (action === 'contact') {
       await lockMembership(conn, actor)
       const current = await authenticate(event, conn)
       if (current.id !== actor.id || current.community_id !== actor.community_id) fail(401, 'invalid_token')
-      return updateServiceContact(conn, tradeActor, tradeId, input)
+      return kind === 'service' ? updateServiceContact(conn, tradeActor, tradeId, input) : updateExchangeContact(conn, tradeActor, tradeId, input)
     }
     if (action === 'rate' || action === 'dispute') {
       return changeRating(conn, tradeActor, kind, tradeId, action, input)

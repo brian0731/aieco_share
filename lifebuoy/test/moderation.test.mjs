@@ -12,7 +12,11 @@ test('content reports, filtering and moderator removals', { timeout: 30_000 }, a
   assert.equal(url.hostname, '127.0.0.1')
   assert.equal(url.pathname, '/lifebuoy_test')
   const db = await mysql.createConnection(url.href)
-  t.after(() => db.end())
+  let originalVisibility
+  t.after(async () => {
+    if (originalVisibility !== undefined) await db.execute('UPDATE app_settings SET show_withdrawn_listings=? WHERE id=1', [originalVisibility])
+    await db.end()
+  })
 
   const listener = createServer()
   await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve))
@@ -71,6 +75,7 @@ test('content reports, filtering and moderator removals', { timeout: 30_000 }, a
   await request('reporter', 'items', { id:offeredItem, title:'交換用的書', wanted:'物品', area:'北區' })
   await request('reporter', 'exchanges', { id:exchange, offered:offeredItem, wanted:wantedItem, meeting:'公共地點' })
   const adminBoard = await request('admin', 'admin')
+  originalVisibility = adminBoard.show_withdrawn_listings
   assert.ok(adminBoard.posts.some(row => row.id === adminPost))
   assert.ok(adminBoard.items.some(row => row.id === wantedItem))
   const withdrawal = { community_id:community, reason:'測試下架' }
@@ -79,6 +84,7 @@ test('content reports, filtering and moderator removals', { timeout: 30_000 }, a
   await request('admin', `admin-posts/${adminPost}/withdraw`, withdrawal)
   await request('admin', `admin-posts/${adminPost}/withdraw`, withdrawal)
   await request('admin', `admin-items/${wantedItem}/withdraw`, withdrawal)
+  await request('admin', 'admin-settings/withdrawn-visibility', { visible:'true' })
   const afterWithdraw = await request(null, 'board')
   const removedPost = afterWithdraw.posts.find(row => row.id === adminPost)
   const removedItem = afterWithdraw.items.find(row => row.id === wantedItem)
@@ -86,6 +92,18 @@ test('content reports, filtering and moderator removals', { timeout: 30_000 }, a
   assert.equal(Number(removedPost.withdrawn), 1)
   assert.equal(removedItem.title, '後台下架物品')
   assert.equal(Number(removedItem.withdrawn), 1)
+  await request('reporter', 'admin-settings/withdrawn-visibility', { visible:'false' }, 403)
+  await request('admin', 'admin-settings/withdrawn-visibility', { visible:'invalid' }, 400)
+  await request('admin', 'admin-settings/withdrawn-visibility', { visible:'false' })
+  assert.equal((await request('admin', 'admin')).show_withdrawn_listings, false)
+  for (const board of [await request(null, 'board'), await request('author', 'home')]) {
+    assert.ok(!board.posts.some(row => row.id === adminPost))
+    assert.ok(!board.items.some(row => row.id === wantedItem))
+    assert.ok(board.posts.some(row => row.id === postId))
+    assert.ok(board.items.some(row => row.id === itemId))
+  }
+  await request('admin', 'admin-settings/withdrawn-visibility', { visible:'true' })
+  assert.equal((await request('admin', 'admin')).show_withdrawn_listings, true)
   await request('reporter', `admin-items/${wantedItem}/hide`, withdrawal, 403)
   await request('admin', `admin-posts/${adminPost}/hide`, withdrawal)
   await request('admin', `admin-items/${wantedItem}/hide`, withdrawal)
@@ -93,9 +111,20 @@ test('content reports, filtering and moderator removals', { timeout: 30_000 }, a
   const hiddenAdminBoard = await request('admin', 'admin')
   assert.ok(!hiddenAdminBoard.posts.some(row => row.id === adminPost))
   assert.ok(!hiddenAdminBoard.items.some(row => row.id === wantedItem))
-  const stillPublic = await request(null, 'board')
-  assert.ok(stillPublic.posts.some(row => row.id === adminPost))
-  assert.ok(stillPublic.items.some(row => row.id === wantedItem))
+  for (const board of [await request(null, 'board'), await request('author', 'home')]) {
+    assert.ok(!board.posts.some(row => row.id === adminPost))
+    assert.ok(!board.items.some(row => row.id === wantedItem))
+  }
+  await request('admin', 'admin-settings/withdrawn-visibility', { visible:'false' })
+  await request('admin', 'admin-settings/withdrawn-visibility', { visible:'true' })
+  const afterToggle = await request(null, 'board')
+  assert.ok(!afterToggle.posts.some(row => row.id === adminPost))
+  assert.ok(!afterToggle.items.some(row => row.id === wantedItem))
+  await db.execute('UPDATE help_posts SET admin_hidden=FALSE WHERE community_id=? AND id=?', [community, adminPost])
+  await db.execute('UPDATE items SET admin_hidden=FALSE WHERE community_id=? AND id=?', [community, wantedItem])
+  const visibleAgain = await request(null, 'board')
+  assert.ok(visibleAgain.posts.some(row => row.id === adminPost))
+  assert.ok(visibleAgain.items.some(row => row.id === wantedItem))
   await db.execute('UPDATE help_posts SET public_withdrawn_at=UTC_TIMESTAMP(6)-INTERVAL 1 MONTH-INTERVAL 1 SECOND WHERE community_id=? AND id=?', [community, adminPost])
   await db.execute('UPDATE items SET public_withdrawn_at=UTC_TIMESTAMP(6)-INTERVAL 1 MONTH-INTERVAL 1 SECOND WHERE community_id=? AND id=?', [community, wantedItem])
   const expiredBoard = await request(null, 'board')
