@@ -72,8 +72,9 @@ test('member settings preserve transactions and revoke credentials', { timeout: 
   assert.ok(moved.services.some(service => service.id === trade))
   assert.ok(!(await call('board')).posts.some(post => post.id === oldPost))
   for (const action of ['agree', 'confirm']) {
-    await call(`services/${trade}/${action}`, { minutes: 20 }, token)
-    await call(`services/${trade}/${action}`, { minutes: 20 }, counterparty)
+    const location = { latitude: 22.3, longitude: 114.1, accuracy: 3, captured_at: Date.now() }
+    await call(`services/${trade}/${action}`, { minutes: 20, location }, token)
+    await call(`services/${trade}/${action}`, { minutes: 20, location: { ...location, longitude: 114.2 } }, counterparty)
   }
   const settled = await call('home', null, token)
   assert.equal(settled.account.balance, 40)

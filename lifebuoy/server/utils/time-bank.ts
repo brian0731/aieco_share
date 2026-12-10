@@ -15,7 +15,7 @@ export type HelpPost = {
 }
 export type Service = {
   id: string
-  minutes: number
+  minutes: number | null
   payer_id: string
   provider_id: string
   payer_agreed: number
@@ -26,6 +26,42 @@ export type Service = {
   completed_at: Date | null
 }
 type Input = Record<string, unknown>
+type Coordinates = { latitude: number; longitude: number }
+
+function confirmationCoordinates(input: unknown): Coordinates {
+  if (!input || typeof input !== 'object') fail(400, 'confirmation_location_required')
+  const { latitude, longitude, accuracy, captured_at } = input as Record<string, unknown>
+  if (typeof latitude !== 'number' || !Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
+      typeof longitude !== 'number' || !Number.isFinite(longitude) || Math.abs(longitude) > 180 ||
+      typeof accuracy !== 'number' || !Number.isFinite(accuracy) || accuracy <= 0 || accuracy > 100) {
+    fail(400, 'confirmation_location_inaccurate')
+  }
+  if (typeof captured_at !== 'number' || !Number.isFinite(captured_at) || Math.abs(Date.now() - captured_at) > 60_000) {
+    fail(400, 'confirmation_location_stale')
+  }
+  return { latitude, longitude }
+}
+
+export function confirmationDistance(a: Coordinates, b: Coordinates) {
+  const rad = Math.PI / 180
+  const haversine = Math.sin((b.latitude - a.latitude) * rad / 2) ** 2 +
+    Math.cos(a.latitude * rad) * Math.cos(b.latitude * rad) *
+    Math.sin((b.longitude - a.longitude) * rad / 2) ** 2
+  return 2 * 6_371_000 * Math.asin(Math.sqrt(Math.min(1, haversine)))
+}
+
+async function storeServiceLocation(db: PoolConnection, actor: Actor, id: string, location: unknown) {
+  const key = [actor.community_id, id, actor.id]
+  if (location === undefined) return
+  const [saved] = await rows(db,
+    'SELECT 1 FROM service_confirmation_locations WHERE community_id=? AND service_id=? AND member_id=? FOR UPDATE', key)
+  if (saved) return
+  const { latitude, longitude } = confirmationCoordinates(location)
+  await db.execute(
+    'INSERT INTO service_confirmation_locations (community_id,service_id,member_id,latitude,longitude) VALUES (?,?,?,?,?)',
+    [...key, latitude, longitude],
+  )
+}
 
 export async function publishHelp(db: PoolConnection, actor: Actor, input: Input) {
   const id = uuid(input.id)
@@ -50,17 +86,31 @@ export async function matchHelp(db: PoolConnection, actor: Actor, id: string, in
   const community = actor.community_id
   const [post] = await rows<HelpPost>(db, 'SELECT * FROM help_posts WHERE community_id=? AND id=? FOR UPDATE', [community, id])
   if (!post) fail(404, 'post_not_found')
-  if (post.kind === 'free' || post.author_id === actor.id) fail(409, 'post_not_matchable')
+  if (post.author_id === actor.id) fail(409, 'post_not_matchable')
+  const free = post.kind === 'free'
   const agreed = input.minutes !== undefined
-  if (agreed && minutes(input.minutes) !== post.minutes) fail(409, 'minutes_mismatch')
-  const payer = post.kind === 'request' ? post.author_id : actor.id
+  if (free ? (agreed && input.minutes !== null) : (agreed && minutes(input.minutes) !== post.minutes)) fail(409, 'minutes_mismatch')
+  const payer = post.kind === 'offer' ? actor.id : post.author_id
   const provider = post.kind === 'offer' ? post.author_id : actor.id
   const [existing] = await rows<Service>(db, "SELECT * FROM services WHERE community_id=? AND post_id=? AND state<>'cancelled' FOR UPDATE", [community, id])
   if (existing) {
     if (existing.payer_id !== payer || existing.provider_id !== provider) fail(409, 'already_matched')
+    if (!free && ['agreement', 'pending'].includes(existing.state)) {
+      await storeServiceLocation(db, actor, existing.id, input.location)
+    }
     return existing
   }
   if (post.withdrawn) fail(409, 'post_not_matchable')
+  // Cross-district memberships are mirrors; the original account holds the balance.
+  if (!free) {
+    const [membership] = await rows<{ origin: string }>(db,
+      'SELECT COALESCE(origin_community_id,community_id) AS origin FROM members WHERE community_id=? AND id=?',
+      [community, payer])
+    if (!membership) fail(409, 'match_insufficient_balance')
+    const [account] = await rows<{ balance: number }>(db,
+      'SELECT balance FROM members WHERE community_id=? AND id=? FOR UPDATE', [membership.origin, payer])
+    if (!account || post.minutes == null || account.balance < post.minutes) fail(409, 'match_insufficient_balance')
+  }
   // The first service retains its original identifier for existing clients;
   // subsequent matches get new IDs so cancelled history remains intact.
   const [prior] = await rows<{ id: string }>(db, 'SELECT id FROM services WHERE community_id=? AND post_id=? LIMIT 1 FOR UPDATE', [community, id])
@@ -70,6 +120,7 @@ export async function matchHelp(db: PoolConnection, actor: Actor, id: string, in
      VALUES (?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))`,
     [community, serviceId, id, payer, provider, post.minutes, agreed && actor.id === payer, agreed && actor.id === provider],
   )
+  if (!free) await storeServiceLocation(db, actor, serviceId, input.location)
   await audit(db, actor, 'match_service', serviceId)
   return lockService(db, actor, serviceId)
 }
@@ -98,6 +149,7 @@ export async function updateServiceContact(db: PoolConnection, actor: Actor, id:
 }
 
 async function postJournal(db: PoolConnection, actor: Actor, service: Service, kind: 'settlement' | 'reversal', reason?: string) {
+  if (service.minutes == null) return
   const community = actor.community_id
   const [debit, credit] = kind === 'settlement'
     ? [service.payer_id, service.provider_id]
@@ -160,6 +212,7 @@ export async function changeService(db: PoolConnection, actor: Actor, id: string
   const payer = service.payer_id === actor.id
   if (action === 'reverse') {
     if (actor.role !== 'admin') fail(403, 'admin_required')
+    if (service.minutes == null) fail(409, 'service_has_no_time_transfer')
     const reason = boundedText(input.reason, 500, 'reason_required')
     if (service.state === 'reversed') {
       const [prior] = await rows<{ reason: string }>(db,
@@ -179,13 +232,23 @@ export async function changeService(db: PoolConnection, actor: Actor, id: string
     if (service.state !== 'agreement' && service.state !== 'pending') fail(409, 'service_not_cancellable')
     await db.execute("UPDATE services SET state='cancelled',updated_at=UTC_TIMESTAMP(6) WHERE community_id=? AND id=?", [community, id])
     await db.execute('DELETE FROM service_contacts WHERE community_id=? AND service_id=?', [community, id])
+    await db.execute('DELETE FROM service_confirmation_locations WHERE community_id=? AND service_id=?', [community, id])
     await audit(db, actor, 'cancel_service', id)
     return lockService(db, actor, id)
   }
   await blockDispute(db, actor, 'service', id)
-  if (minutes(input.minutes) !== service.minutes) fail(409, 'minutes_mismatch')
+  if (service.minutes == null ? input.minutes !== null : minutes(input.minutes) !== service.minutes) fail(409, 'minutes_mismatch')
+  if (action === 'location') {
+    if (service.minutes == null || !['agreement', 'pending'].includes(service.state)) fail(409, 'not_awaiting_confirmation')
+    if (input.location === undefined) fail(400, 'confirmation_location_required')
+    await storeServiceLocation(db, actor, id, input.location)
+    return { ok: true }
+  }
   if (action === 'agree') {
     const field = payer ? 'payer_agreed' : 'provider_agreed'
+    if (service.minutes != null && ['agreement', 'pending'].includes(service.state)) {
+      await storeServiceLocation(db, actor, id, input.location)
+    }
     if (service[field]) return service
     if (service.state !== 'agreement') fail(409, 'not_awaiting_agreement')
     await db.execute(`UPDATE services SET ${field}=1 WHERE community_id=? AND id=?`, [community, id])
@@ -197,14 +260,29 @@ export async function changeService(db: PoolConnection, actor: Actor, id: string
     if (service.state !== 'pending') fail(409, 'not_awaiting_confirmation')
     const field = payer ? 'payer_confirmed' : 'provider_confirmed'
     if (service[field]) return service
+    const partnerConfirmed = payer ? service.provider_confirmed : service.payer_confirmed
+    if (service.minutes != null) {
+      await storeServiceLocation(db, actor, id, input.location)
+      const locations = await rows<Coordinates & { member_id: string }>(db,
+        'SELECT member_id,latitude,longitude FROM service_confirmation_locations WHERE community_id=? AND service_id=? FOR UPDATE',
+        [community, id])
+      const location = locations.find(row => row.member_id === actor.id)
+      if (!location) fail(400, 'confirmation_location_required')
+      if (partnerConfirmed) {
+        const partner = locations.find(row => row.member_id === (payer ? service.provider_id : service.payer_id))
+        if (!partner) fail(409, 'partner_confirmation_location_required')
+        if (confirmationDistance(location, partner) <= 10) fail(409, 'confirmation_locations_too_close')
+      }
+    }
     await db.execute(`UPDATE services SET ${field}=1 WHERE community_id=? AND id=?`, [community, id])
-    if (payer ? service.provider_confirmed : service.payer_confirmed) {
+    if (partnerConfirmed) {
       await postJournal(db, actor, service, 'settlement')
       await db.execute(
         "UPDATE services SET state='settled', completed_at=UTC_TIMESTAMP(6) WHERE community_id=? AND id=?",
         [community, id],
       )
       await db.execute('DELETE FROM service_contacts WHERE community_id=? AND service_id=?', [community, id])
+      await db.execute('DELETE FROM service_confirmation_locations WHERE community_id=? AND service_id=?', [community, id])
       await audit(db, actor, 'settle_service', id)
     }
   } else {

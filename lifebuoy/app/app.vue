@@ -24,6 +24,7 @@ const actionOpen = ref(false)
 const reason = ref('')
 const record = ref<AdminRow>()
 const recordOpen = ref(false)
+const memberPhone = ref('')
 const pageSize = 10
 const keys = Object.keys(sections) as SectionKey[]
 const section = computed(() => view.value === 'overview' ? null : view.value)
@@ -100,6 +101,30 @@ async function call<T>(path: string, body?: Record<string, string>, signal?: Abo
     signal,
   })
 }
+
+watch([section, recordOpen, record], async ([current, open, member], _previous, onCleanup) => {
+  memberPhone.value = ''
+  if (current !== 'members' || !open || !member) return
+  memberPhone.value = '載入中…'
+  const request = new AbortController()
+  onCleanup(() => request.abort())
+  const params = new URLSearchParams({ district: String(member.community_id) })
+  try {
+    const result = await call<{ verified_phone: string | null }>(
+      `admin/members/${encodeURIComponent(String(member.id))}?${params}`, undefined, request.signal,
+    )
+    if (!request.signal.aborted) memberPhone.value = result.verified_phone ?? '未有驗證號碼'
+  } catch (problem) {
+    if (request.signal.aborted) return
+    const status = (problem as { statusCode?: number }).statusCode
+    if (status === 401 || status === 403) {
+      signOut()
+      error.value = '管理員登入已失效，請重新登入。'
+      return
+    }
+    memberPhone.value = '暫時無法載入'
+  }
+})
 
 watch([section, district, query, page, dashboard], async ([current, selected, search, nextPage, data], _previous, onCleanup) => {
   if (current !== 'members' || !data) {
@@ -351,16 +376,18 @@ useHead({ title: '社區救生圈管理', htmlAttrs: { lang: 'zh-Hant-HK' } })
           </section>
 
           <template v-if="!section">
-            <section aria-label="社區總覽" class="grid grid-cols-2 divide-default rounded-lg border border-default bg-default xl:grid-cols-4 xl:divide-x">
-              <button v-for="card in summary" :key="card.to" type="button"
-                class="flex items-start gap-3 p-4 text-left hover:bg-elevated/50 sm:p-5"
-                @click="navigate(card.to)">
-                <UIcon :name="card.icon" class="mt-0.5 size-5 shrink-0 text-primary" />
-                <span>
-                  <span class="block text-sm text-muted">{{ card.title }}</span>
-                  <span class="mt-1 block text-2xl font-semibold tabular-nums">{{ card.amount }}</span>
-                </span>
-              </button>
+            <section aria-label="社區總覽" class="overflow-x-auto rounded-lg border border-default bg-default">
+              <div class="grid min-w-[700px] grid-cols-5 divide-x divide-default">
+                <button v-for="card in summary" :key="card.to" type="button"
+                  class="flex items-start gap-3 p-4 text-left hover:bg-elevated/50 sm:p-5"
+                  @click="navigate(card.to)">
+                  <UIcon :name="card.icon" class="mt-0.5 size-5 shrink-0 text-primary" />
+                  <span>
+                    <span class="block text-sm text-muted">{{ card.title }}</span>
+                    <span class="mt-1 block text-2xl font-semibold tabular-nums">{{ card.amount }}</span>
+                  </span>
+                </button>
+              </div>
             </section>
             <section aria-labelledby="open-disputes" class="rounded-lg border border-default bg-default">
               <div class="flex items-center justify-between gap-4 border-b border-default px-4 py-3 sm:px-5">
@@ -422,6 +449,10 @@ useHead({ title: '社區救生圈管理', htmlAttrs: { lang: 'zh-Hant-HK' } })
           <template v-for="[key, label] in sections[section].columns" :key="key">
             <dt class="text-muted">{{ label }}</dt>
             <dd class="wrap-break-word">{{ displayValue(section, record, key) }}</dd>
+          </template>
+          <template v-if="section === 'members'">
+            <dt class="text-muted">已驗證 WhatsApp 手機</dt>
+            <dd class="select-text tabular-nums" aria-live="polite">{{ memberPhone }}</dd>
           </template>
           <template v-if="record.resolution_reason">
             <dt class="text-muted">處理原因</dt><dd class="wrap-break-word">{{ record.resolution_reason }}</dd>

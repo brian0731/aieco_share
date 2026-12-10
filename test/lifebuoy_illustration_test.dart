@@ -8,6 +8,82 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  testWidgets('Sharing an exchange phone closes the focused form safely', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    await tester.pumpWidget(const LifebuoyApp());
+    await tester.runAsync(
+      () => precacheImage(
+        const AssetImage('assets/images/lifebuoy/launch.webp'),
+        tester.element(find.byType(LifebuoyHome)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final dynamic state = tester.state(find.byType(LifebuoyHome));
+    state.setState(() {
+      state.home = <String, dynamic>{
+        'account': <String, dynamic>{'id': 'me', 'name': '街坊甲'},
+        'exchanges': <Map<String, dynamic>>[
+          {
+            'id': 'trade',
+            'owner_id': 'me',
+            'proposer_id': 'other',
+            'state': 'reserved',
+            'owner_confirmed': 0,
+            'proposer_confirmed': 0,
+            'offered_title': '雨傘',
+            'wanted_title': '故事書',
+            'meeting': '公園',
+          },
+        ],
+      };
+    });
+    await tester.tap(find.text('交換').hitTestable());
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('我的交換'));
+    await tester.pumpAndSettle();
+
+    final share = find.widgetWithText(OutlinedButton, '分享電話／WhatsApp');
+    await tester.drag(
+      find.descendant(
+        of: find.byKey(const PageStorageKey('exchange-board')),
+        matching: find.byType(Scrollable),
+      ).first,
+      const Offset(0, -360),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(share);
+    await tester.pumpAndSettle();
+    await tester.binding.setSurfaceSize(const Size(360, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+    final field = find.byType(TextFormField);
+    final result = ModalRoute.of(tester.element(field))!.popped;
+    await tester.enterText(field, '123');
+    await tester.pumpAndSettle();
+    final description = find.text('只會分享給這項交換的對方。交換完成或取消後會清除。');
+    final label = find.text('電話號碼');
+    final help = find.text('清空號碼並儲存即可停止分享。');
+    expect(
+      tester.getBottomLeft(description).dy,
+      lessThan(tester.getTopLeft(label).dy),
+    );
+    expect(tester.getBottomLeft(field).dy, lessThan(tester.getTopLeft(help).dy));
+    final save = find.widgetWithText(FilledButton, '儲存');
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(find.text('請輸入 8 至 15 位數字，可加國際區號'), findsOneWidget);
+    await tester.enterText(field, '+852 9123 4567');
+    await tester.tap(save);
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(await result, '+852 9123 4567');
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Blocking a listing author hides both types of listings', (
     tester,
   ) async {
@@ -225,12 +301,14 @@ void main() {
     expect(find.text('香港地區（必選）'), findsOneWidget);
     final register = find.widgetWithText(FilledButton, '註冊');
     final fields = find.byType(TextFormField);
-    expect(fields, findsNWidgets(4));
+    expect(fields, findsNWidgets(5));
     expect(find.text('確認密碼'), findsOneWidget);
-    await tester.ensureVisible(fields.at(2));
-    await tester.enterText(fields.at(2), 'passphrase-one');
-    await tester.ensureVisible(fields.at(3));
-    await tester.enterText(fields.at(3), 'passphrase-two');
+    final password = find.widgetWithText(TextFormField, '密碼');
+    final confirmation = find.widgetWithText(TextFormField, '確認密碼');
+    await tester.ensureVisible(password);
+    await tester.enterText(password, 'passphrase-one');
+    await tester.ensureVisible(confirmation);
+    await tester.enterText(confirmation, 'passphrase-two');
     await tester.ensureVisible(register);
     await tester.pumpAndSettle();
     expect(register.hitTestable(), findsOneWidget);

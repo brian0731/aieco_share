@@ -1,5 +1,13 @@
 part of 'main.dart';
 
+class _WhatsAppResendLimit extends FormatException {
+  _WhatsAppResendLimit(this.seconds, this.remaining)
+    : super(remaining == 0 ? '此電話號碼已達發送上限。' : '請等候倒數完成後再發送。');
+
+  final int seconds;
+  final int remaining;
+}
+
 class _AccountPage extends StatefulWidget {
   const _AccountPage({required this.api, this.biometricLogin});
 
@@ -16,20 +24,100 @@ class _AccountPageState extends State<_AccountPage> {
   final password = TextEditingController();
   final confirmation = TextEditingController();
   final name = TextEditingController();
+  final phone = TextEditingController();
+  final verificationCode = TextEditingController();
+  String? challengeId;
+  String? codePhone;
+  Timer? resendTimer;
+  String? resendPhone;
+  DateTime? resendAt;
+  bool reachedSendLimit = false;
   bool registering = false;
   bool obscurePassword = true;
   bool busy = false;
   bool acceptedTerms = false;
   String? districtId;
   String? error;
+  String? sendError;
 
   @override
   void dispose() {
+    resendTimer?.cancel();
     username.dispose();
     password.dispose();
     confirmation.dispose();
     name.dispose();
+    phone.dispose();
+    verificationCode.dispose();
     super.dispose();
+  }
+
+  String normalizedPhone() {
+    final value = phone.text.replaceAll(RegExp(r'[\s()-]'), '');
+    return RegExp(r'^\d{8}$').hasMatch(value) ? '+852$value' : value;
+  }
+
+  int get resendWait {
+    final deadline = resendAt;
+    if (deadline == null || resendPhone != normalizedPhone()) return 0;
+    return max(
+      0,
+      (deadline.difference(DateTime.now()).inMilliseconds / 1000).ceil(),
+    );
+  }
+
+  void startResendTimer(String number, int seconds, int? remaining) {
+    resendTimer?.cancel();
+    resendPhone = number;
+    reachedSendLimit = remaining == 0;
+    final deadline = DateTime.now().add(Duration(seconds: seconds));
+    resendAt = deadline;
+    resendTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      if (!DateTime.now().isBefore(deadline)) timer.cancel();
+      if (mounted && registering) setState(() {});
+    });
+  }
+
+  Future<void> sendCode() async {
+    if (busy || resendWait > 0) return;
+    final value = normalizedPhone();
+    if (!RegExp(r'^\+[1-9]\d{7,14}$').hasMatch(value)) {
+      setState(() => sendError = '請輸入 WhatsApp 電話號碼，香港號碼可輸入 8 位數字。');
+      return;
+    }
+    setState(() {
+      busy = true;
+      error = null;
+      sendError = null;
+    });
+    try {
+      final result = await widget.api('auth/whatsapp-code', {'phone': value});
+      if (mounted) {
+        setState(() {
+          challengeId = result['challenge_id'] as String;
+          codePhone = value;
+          verificationCode.clear();
+          startResendTimer(
+            value,
+            result['retry_after_seconds'] as int? ?? 120,
+            result['sends_remaining'] as int?,
+          );
+        });
+      }
+    } catch (problem) {
+      if (mounted) {
+        setState(() {
+          if (problem is _WhatsAppResendLimit) {
+            startResendTimer(value, problem.seconds, problem.remaining);
+          }
+          sendError = problem is FormatException
+              ? problem.message
+              : '未能發送驗證碼，請稍後再試';
+        });
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
   }
 
   Future<void> unlock() async {
@@ -57,6 +145,11 @@ class _AccountPageState extends State<_AccountPage> {
       setState(() => error = '請先閱讀並同意使用條款及社群守則。');
       return;
     }
+    if (registering &&
+        (challengeId == null || codePhone != normalizedPhone())) {
+      setState(() => error = '請先取得 WhatsApp 驗證碼。');
+      return;
+    }
     setState(() {
       error = null;
       busy = true;
@@ -68,6 +161,9 @@ class _AccountPageState extends State<_AccountPage> {
             'password': password.text,
             if (registering) 'name': name.text.trim(),
             if (registering) 'community_id': districtId!,
+            if (registering) 'phone': normalizedPhone(),
+            if (registering) 'challenge_id': challengeId,
+            if (registering) 'verification_code': verificationCode.text.trim(),
           });
       if (mounted) {
         TextInput.finishAutofillContext();
@@ -86,6 +182,8 @@ class _AccountPageState extends State<_AccountPage> {
   @override
   Widget build(BuildContext context) {
     final action = registering ? '註冊' : '登入';
+    final wait = resendWait;
+    final countdown = '${wait ~/ 60}:${(wait % 60).toString().padLeft(2, '0')}';
     return Scaffold(
       appBar: AppBar(title: Text(action)),
       body: SafeArea(
@@ -215,6 +313,70 @@ class _AccountPageState extends State<_AccountPage> {
                           return value == password.text ? null : '兩次輸入的密碼不一致';
                         },
                       ),
+                      const SizedBox(height: 12),
+                      TextFormField(
+                        controller: phone,
+                        enabled: !busy,
+                        keyboardType: TextInputType.phone,
+                        decoration: const InputDecoration(
+                          labelText: 'WhatsApp 電話號碼',
+                          hintText: '香港號碼或 +國際區號',
+                        ),
+                        onChanged: (_) {
+                          setState(() {
+                            sendError = null;
+                            if (codePhone != normalizedPhone()) {
+                              challengeId = null;
+                              verificationCode.clear();
+                            }
+                          });
+                        },
+                        validator: (value) => (value?.trim().isEmpty ?? true)
+                            ? '請輸入 WhatsApp 電話號碼'
+                            : null,
+                      ),
+                      const SizedBox(height: 8),
+                      OutlinedButton.icon(
+                        onPressed: busy || wait > 0 ? null : sendCode,
+                        icon: const Icon(Icons.sms_outlined),
+                        label: Text(
+                          wait > 0
+                              ? '${reachedSendLimit ? '已達發送上限' : '重新發送'} · $countdown'
+                              : challengeId == null
+                              ? '發送 WhatsApp 驗證碼'
+                              : '重新發送驗證碼',
+                        ),
+                      ),
+                      if (sendError case final String message)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 8),
+                          child: Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              message,
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              ),
+                            ),
+                          ),
+                        ),
+                      if (challengeId != null) ...[
+                        const Text('如符合註冊條件，你會收到 WhatsApp 驗證碼，有效期 10 分鐘。'),
+                        const SizedBox(height: 8),
+                        TextFormField(
+                          controller: verificationCode,
+                          enabled: !busy,
+                          keyboardType: TextInputType.number,
+                          autofillHints: const [AutofillHints.oneTimeCode],
+                          decoration: const InputDecoration(
+                            labelText: '6 位驗證碼',
+                          ),
+                          validator: (value) =>
+                              RegExp(r'^\d{6}$').hasMatch(value?.trim() ?? '')
+                              ? null
+                              : '請輸入 6 位驗證碼',
+                        ),
+                      ],
                     ],
                     CheckboxListTile(
                       value: acceptedTerms,
@@ -263,6 +425,7 @@ class _AccountPageState extends State<_AccountPage> {
                                 districtId = null;
                                 obscurePassword = true;
                                 error = null;
+                                sendError = null;
                               });
                             },
                       child: Text(registering ? '已有帳號？登入' : '建立帳號'),

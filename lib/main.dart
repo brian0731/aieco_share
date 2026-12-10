@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollCacheExtent;
 import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:geolocator/geolocator.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -29,7 +30,15 @@ part 'lifebuoy_moderation.dart';
 part 'lifebuoy_signin.dart';
 part 'lifebuoy_settings.dart';
 
-void main() => runApp(const LifebuoyApp());
+void main() {
+  if (defaultTargetPlatform == TargetPlatform.android) {
+    runApp(const LifebuoyApp());
+    return;
+  }
+  final binding = WidgetsFlutterBinding.ensureInitialized();
+  binding.deferFirstFrame();
+  runApp(LifebuoyApp(onStartupReady: binding.allowFirstFrame));
+}
 
 typedef Json = Map<String, dynamic>;
 
@@ -38,13 +47,100 @@ class _BlockedContentException extends FormatException {
 }
 
 class LifebuoyApp extends StatelessWidget {
-  const LifebuoyApp({super.key});
+  const LifebuoyApp({super.key, this.onStartupReady});
+
+  final VoidCallback? onStartupReady;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
     title: '社區救生圈',
+    debugShowCheckedModeBanner: false,
     theme: _lifebuoyTheme(),
-    home: const LifebuoyHome(),
+    // Android keeps the native illustration visible until Flutter draws the home page.
+    home: defaultTargetPlatform == TargetPlatform.android
+        ? const LifebuoyHome()
+        : _LifebuoyStartup(onStartupReady: onStartupReady),
+  );
+}
+
+class _LifebuoyStartup extends StatefulWidget {
+  const _LifebuoyStartup({this.onStartupReady});
+
+  final VoidCallback? onStartupReady;
+
+  @override
+  State<_LifebuoyStartup> createState() => _LifebuoyStartupState();
+}
+
+class _LifebuoyStartupState extends State<_LifebuoyStartup>
+    with SingleTickerProviderStateMixin {
+  late final _intro = AnimationController(
+    vsync: this,
+    duration: const Duration(milliseconds: 2200),
+    animationBehavior: AnimationBehavior.preserve,
+  );
+  bool _introScheduled = false;
+  bool _artUnavailable = false;
+  late final Animation<double> _opacity = _intro
+      .drive(CurveTween(curve: const Interval(0.8, 1, curve: Curves.easeOut)))
+      .drive(Tween(begin: 1.0, end: 0.0));
+
+  @override
+  void initState() {
+    super.initState();
+    _intro.addStatusListener((status) {
+      if (status == AnimationStatus.completed) setState(() {});
+    });
+  }
+
+  void _finishIntroAfterFrame({bool skip = false}) {
+    if (_introScheduled) return;
+    _introScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      widget.onStartupReady?.call();
+      if (skip) {
+        setState(() => _artUnavailable = true);
+      } else {
+        _intro.forward();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _intro.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Stack(
+    fit: StackFit.expand,
+    children: [
+      const LifebuoyHome(),
+      if (!_intro.isCompleted && !_artUnavailable)
+        FadeTransition(
+          opacity: _opacity,
+          child: AbsorbPointer(
+            child: ColoredBox(
+              color: const Color(0xfff6ebd8),
+              child: Image.asset(
+                'assets/images/lifebuoy/launch.webp',
+                fit: BoxFit.cover,
+                semanticLabel: '香港街坊在街市互相幫忙',
+                frameBuilder: (_, child, frame, _) {
+                  if (frame != null) _finishIntroAfterFrame();
+                  return child;
+                },
+                errorBuilder: (_, _, _) {
+                  _finishIntroAfterFrame(skip: true);
+                  return const SizedBox.expand();
+                },
+              ),
+            ),
+          ),
+        ),
+    ],
   );
 }
 
@@ -258,6 +354,15 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
           .timeout(const Duration(seconds: 12));
       final result = jsonDecode(body) as Json;
       if (response.statusCode >= 400) {
+        if (response.statusCode == 429 &&
+            result['statusMessage'] == 'verification_rate_limited') {
+          if (result['data'] case {
+            'retry_after_seconds': final int waitSeconds,
+            'sends_remaining': final int remaining,
+          }) {
+            throw _WhatsAppResendLimit(waitSeconds, remaining);
+          }
+        }
         if (response.statusCode == 422 &&
             result['statusMessage'] == 'content_blocked') {
           throw const _BlockedContentException();
@@ -269,6 +374,17 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
         }
         throw FormatException(switch (result['statusMessage']) {
           'insufficient_balance' => '付款方可用時間不足，這筆服務尚未入帳。',
+          'match_insufficient_balance' => '付款方的可用時間不足，未能配對此服務。請先增加可用時間。',
+          'confirmation_location_required' || 'confirmation_location_inaccurate' || 'confirmation_location_stale' =>
+            '未能核對你的定位，請在服務紀錄補交定位後再試。',
+          'partner_confirmation_location_stale' || 'partner_confirmation_location_required' =>
+            '對方尚未儲存定位，請對方在服務紀錄補交定位。',
+          'confirmation_locations_too_close' => '雙方定位距離在 10 米內，這筆服務不能轉帳。',
+          'invalid_verification_phone' => '請輸入有效 WhatsApp 電話號碼。香港號碼可輸入 8 位數字。',
+          'invalid_verification_code' => '驗證碼無效、已過期或嘗試次數過多，請重新取得驗證碼。',
+          'verification_rate_limited' => '請稍後再取得驗證碼。',
+          'verification_unavailable' => 'WhatsApp 驗證暫未開啟，請稍後再試。',
+          'verification_send_failed' => '未能發送 WhatsApp 驗證碼，請稍後再試。',
           'invalid_token' || 'token_required' => '登入已失效，請重新登入',
           'incorrect_credentials' => '使用者名稱或密碼錯誤',
           'incorrect_current_password' => '現有密碼不正確',
@@ -279,6 +395,7 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
           'invalid_password' => '密碼須至少 12 個字元，且不得超過 256 位元組',
           'invalid_name' => '請輸入顯示名稱（最多 100 個字元）',
           'username_taken' => '此使用者名稱已被使用',
+          'verified_phone_taken' => '這個 WhatsApp 號碼已綁定帳號，請用原有帳號登入。',
           'district_required' || 'invalid_district' => '請選擇香港十八區之一',
           'registration_unavailable' => '暫時無法註冊，請稍後重試',
           'try_again_later' => '嘗試次數過多，請稍後再試',

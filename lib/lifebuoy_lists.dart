@@ -452,7 +452,7 @@ extension _LifebuoyLists on _LifebuoyHomeState {
             ),
         ],
       ),
-      action: withdrawn || free || mine || matched
+      action: withdrawn || mine || matched
           ? null
           : FilledButton.tonalIcon(
               onPressed: busy
@@ -461,15 +461,18 @@ extension _LifebuoyLists on _LifebuoyHomeState {
                   ? signin
                   : () => run(() => joinTimeBank(post)),
               icon: const Icon(Icons.add_task_outlined, size: 18),
-              label: Text(isRequest ? '提供協助' : '請求支援'),
+              label: Text(isRequest || free ? '提供協助' : '請求支援'),
             ),
     );
   }
 
   Future<void> joinTimeBank(Json post) async {
+    final location = post['kind'] == 'free' ? null : await timeBankLocation();
+    if (!mounted) return;
     await mutate('posts/${post['id']}/match', {
       'minutes': post['minutes'],
       'community_id': post['community_id'],
+      'location': ?location,
     });
     if (!mounted) return;
     openTimeBankServices();
@@ -690,30 +693,79 @@ extension _LifebuoyLists on _LifebuoyHomeState {
   bool serviceIsActive(Json service) =>
       service['state'] == 'agreement' || service['state'] == 'pending';
 
+  Future<Json> timeBankLocation() async {
+    if (!await Geolocator.isLocationServiceEnabled()) {
+      throw const FormatException('請開啟手機定位服務後再試。');
+    }
+    var permission = await Geolocator.checkPermission();
+    if (permission == LocationPermission.denied) {
+      permission = await Geolocator.requestPermission();
+    }
+    if (permission != LocationPermission.whileInUse &&
+        permission != LocationPermission.always) {
+      throw const FormatException('請在手機設定允許社區救生圈使用定位後再試。');
+    }
+
+    final Position position;
+    try {
+      position = await Geolocator.getPositionStream(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.best),
+      ).where((position) {
+        final age = DateTime.now().difference(position.timestamp).abs();
+        return position.isMocked ||
+            (position.accuracy > 0 && position.accuracy <= 100 && age <= const Duration(seconds: 60));
+      }).timeout(const Duration(seconds: 20)).first;
+    } on TimeoutException {
+      throw const FormatException('暫時未能取得可用定位，請移近窗邊或到空曠位置再試。');
+    }
+    if (position.isMocked) {
+      throw const FormatException('請關閉模擬定位後再試。');
+    }
+    return {
+      'latitude': position.latitude,
+      'longitude': position.longitude,
+      'accuracy': position.accuracy,
+      'captured_at': position.timestamp.millisecondsSinceEpoch,
+    };
+  }
+
+  Future<void> submitServiceAction(Json service, String action, {required bool free}) async {
+    final data = <String, dynamic>{'minutes': service['minutes']};
+    final saved = service['my_location_saved'] == true || service['my_location_saved'] == 1;
+    if (!free && !saved) data['location'] = await timeBankLocation();
+    if (!mounted) return;
+    await mutate('services/${service['id']}/$action', data);
+  }
+
   Widget serviceCard(Json service) {
     final payer = service['payer_id'] == account?['id'];
+    final free = service['post_kind'] == 'free' || service['minutes'] == null;
     final side = payer ? 'payer' : 'provider';
     final state = service['state'];
     final step = state == 'agreement' ? 'agreed' : 'confirmed';
     final mine =
         service['${side}_$step'] == 1 || service['${side}_$step'] == true;
     final pending = serviceIsActive(service);
-    final action = pending && !mine
-        ? (state == 'agreement' ? 'agree' : 'confirm')
-        : null;
+    final locationSaved = service['my_location_saved'] == true || service['my_location_saved'] == 1;
+    final needsLocation = pending && !free && !locationSaved;
+    final action = switch (state) {
+      _ when needsLocation && (state == 'pending' || mine) => 'location',
+      'agreement' when !mine => 'agree',
+      'pending' when !mine => 'confirm',
+      _ => null,
+    };
     final status = switch (state) {
       'agreement' => mine ? '等對方接受配對' : '待你接受配對',
       'pending' => mine ? '等對方確認完成' : '服務進行中',
-      'settled' => '已入帳',
+      'settled' => free ? '已完成' : '已入帳',
       'reversed' => '已更正',
       _ => '已取消',
     };
-    final amount = _signedMinutes(service['minutes'], credit: !payer);
+    final amount = free ? '免費 · 不涉及時間' : _signedMinutes(service['minutes'], credit: !payer);
     final partner = service[payer ? 'provider_name' : 'payer_name'] as String?;
-    final path = 'services/${service['id']}';
     return _ListCard(
       icon: payer ? Icons.north_east : Icons.south_west,
-      label: '${payer ? '找支援' : '提供協助'} · $status',
+      label: '${free ? '免費求助' : payer ? '找支援' : '提供協助'} · $status',
       title: service['title'].toString(),
       details: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -727,16 +779,19 @@ extension _LifebuoyLists on _LifebuoyHomeState {
               '交易時間 · ${hongKongDateTime(service['completed_at']) ?? '日期未提供'}',
             )
           else if (pending)
-            const Text('交易時間 · 入帳後顯示')
+            Text(free ? '完成時間 · 完成後顯示' : '交易時間 · 入帳後顯示')
           else if (state == 'cancelled')
-            const Text('交易時間 · 未入帳')
+            Text(free ? '完成時間 · 未完成' : '交易時間 · 未入帳')
           else
             const Text('交易時間 · 日期未提供'),
           if (state == 'cancelled' || state == 'reversed')
-            Text('原定 $amount')
+            Text(free ? amount : '原定 $amount')
           else
-            _Amount(pending ? '預計 $amount' : amount, credit: !payer),
-          if (state == 'pending') const Text('雙方確認完成後才會入帳'),
+            _Amount(pending && !free ? '預計 $amount' : amount, credit: !payer),
+          if (state == 'pending' && free)
+            const Text('雙方確認後完成服務，不會增減時間'),
+          if (pending && !free)
+            Text(locationSaved ? '已儲存你的定位。雙方確認完成後，系統會比對距離。' : '此配對尚未儲存你的定位，請先補交。'),
           if (pending) ...[
             const SizedBox(height: 8),
             Text(
@@ -768,12 +823,12 @@ extension _LifebuoyLists on _LifebuoyHomeState {
                         : FilledButton(
                             onPressed: busy
                                 ? null
-                                : () => run(
-                                    () => mutate('$path/$action', {
-                                      'minutes': service['minutes'],
-                                    }),
-                                  ),
-                            child: Text(action == 'agree' ? '接受配對' : '確認完成'),
+                                : () => run(() => submitServiceAction(service, action, free: free)),
+                            child: Text(switch (action) {
+                              'confirm' => '確認完成',
+                              'location' => '補交定位',
+                              _ => '接受配對',
+                            }),
                           ),
                   ),
                 if (pending) ...[
@@ -825,26 +880,27 @@ extension _LifebuoyLists on _LifebuoyHomeState {
     Json service, {
     String resource = 'services',
   }) async {
-    final controller = TextEditingController(
-      text: service['my_contact'] as String? ?? '',
-    );
     final form = GlobalKey<FormState>();
+    var phone = '';
     final value = await showDialog<String>(
       context: context,
       builder: (dialog) => AlertDialog(
         title: const Text('分享電話／WhatsApp'),
+        scrollable: true,
         content: Form(
           key: form,
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Text(
                 resource == 'exchanges'
                     ? '只會分享給這項交換的對方。交換完成或取消後會清除。'
                     : '只會分享給這項服務的對方。服務結束或取消後會清除。',
               ),
+              const SizedBox(height: 20),
               TextFormField(
-                controller: controller,
+                initialValue: service['my_contact'] as String? ?? '',
                 keyboardType: TextInputType.phone,
                 decoration: const InputDecoration(
                   labelText: '電話號碼',
@@ -860,7 +916,9 @@ extension _LifebuoyLists on _LifebuoyHomeState {
                       ? null
                       : '請輸入 8 至 15 位數字，可加國際區號';
                 },
+                onSaved: (text) => phone = text?.trim() ?? '',
               ),
+              const SizedBox(height: 12),
               const Text('清空號碼並儲存即可停止分享。'),
             ],
           ),
@@ -872,16 +930,16 @@ extension _LifebuoyLists on _LifebuoyHomeState {
           ),
           FilledButton(
             onPressed: () {
-              if (form.currentState!.validate()) {
-                Navigator.pop(dialog, controller.text.trim());
-              }
+              final fields = form.currentState;
+              if (fields == null || !fields.validate()) return;
+              fields.save();
+              Navigator.pop(dialog, phone);
             },
             child: const Text('儲存'),
           ),
         ],
       ),
     );
-    controller.dispose();
     if (value == null || !mounted) return;
     await run(
       () => mutate('$resource/${service['id']}/contact', {'phone': value}),

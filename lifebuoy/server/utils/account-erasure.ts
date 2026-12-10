@@ -22,6 +22,9 @@ export async function eraseMemberAccount(db: PoolConnection, member: Membership)
       WHERE r.target_community_id=? AND (p.author_id=? OR i.owner_id=?)`, [...key, member.id])
     await db.execute(`UPDATE services SET state='cancelled',updated_at=UTC_TIMESTAMP(6) WHERE community_id=? AND (payer_id=? OR provider_id=?)
       AND state IN ('agreement','pending')`, [...key, member.id])
+    await db.execute(`DELETE l FROM service_confirmation_locations l JOIN services s
+      ON (s.community_id,s.id)=(l.community_id,l.service_id)
+      WHERE s.community_id=? AND ? IN (s.payer_id,s.provider_id)`, key)
     await db.execute(`UPDATE items i JOIN exchanges e ON e.id=i.reserved_by
       AND ((i.community_id=e.offered_community_id AND i.id=e.offered_id) OR (i.community_id=e.community_id AND i.id=e.wanted_id))
       SET i.reserved_by=NULL WHERE e.community_id=? AND (e.proposer_id=? OR e.owner_id=?) AND e.state='reserved'`, [...key, member.id])

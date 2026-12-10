@@ -3,8 +3,9 @@ import { changeService, matchHelp, publishHelp, updateServiceContact } from '../
 import { changeExchange, proposeExchange, publishItem, updateExchangeContact } from '../../utils/exchange'
 import { changeRating, memberReputations, reputation } from '../../utils/ratings'
 import { loginMember, loginRateLimit, registerMember } from '../../utils/member-auth'
+import { sendRegistrationCode } from '../../utils/whatsapp-verification'
 import { hongKongDistrictIds } from '../../utils/districts'
-import { adminDashboard, adminDisputeDistrictIds, adminMemberPage } from '../../utils/admin-dashboard'
+import { adminDashboard, adminDisputeDistrictIds, adminMemberPage, adminMemberPhone } from '../../utils/admin-dashboard'
 import { changeMemberSettings } from '../../utils/member-settings'
 import { reportContent, resolveReport } from '../../utils/moderation'
 import { checkChatModeration, prepareMemberMessage } from '../../utils/member-chat'
@@ -55,6 +56,10 @@ export default defineEventHandler(async (event) => {
       await db.execute('DELETE FROM member_sessions WHERE token_hash=?', [bearerDigest(event)])
       return { ok: true }
     }
+    if (id === 'whatsapp-code') {
+      loginRateLimit(event)
+      return sendRegistrationCode(db, await jsonInput(event))
+    }
     if (id === 'register' || id === 'login') {
       loginRateLimit(event)
       const input = await jsonInput(event)
@@ -67,8 +72,9 @@ export default defineEventHandler(async (event) => {
   if (event.method === 'GET' && resource === 'members' && id && !action) {
     return reputation(db, actor, boundedText(id, 36, 'invalid_member'))
   }
-  if (event.method === 'GET' && resource === 'admin' && !action && (!id || id === 'members')) {
+  if (event.method === 'GET' && resource === 'admin' && (id === 'members' || (!id && !action))) {
     if (actor.role !== 'admin') fail(403, 'admin_required')
+    if (id === 'members' && action) return adminMemberPhone(db, actor, action, getQuery(event).district)
     if (id === 'members') return adminMemberPage(db, actor, getQuery(event))
     return adminDashboard(db, actor)
   }
@@ -84,7 +90,9 @@ export default defineEventHandler(async (event) => {
           ON (c.community_id,c.member_id)=(original.community_id,original.id) AND c.applied_at IS NOT NULL
         WHERE m.community_id=? AND m.id=?`, [community, actor.id]),
       publicBoard(db, [...new Set([...hongKongDistrictIds, 'demo', community])]),
-      rows(db, `SELECT s.*,p.title,p.area,payer.name AS payer_name,provider.name AS provider_name,
+      rows(db, `SELECT s.*,p.title,p.area,p.kind AS post_kind,payer.name AS payer_name,provider.name AS provider_name,
+        EXISTS(SELECT 1 FROM service_confirmation_locations loc
+          WHERE (loc.community_id,loc.service_id,loc.member_id)=(s.community_id,s.id,?)) AS my_location_saved,
         own_contact.phone AS my_contact,other_contact.phone AS partner_contact FROM services s JOIN help_posts p
         ON (p.community_id,p.id)=(s.community_id,s.post_id)
         JOIN members payer ON (payer.community_id,payer.id)=(s.community_id,s.payer_id)
@@ -96,7 +104,7 @@ export default defineEventHandler(async (event) => {
             AND active_member.account_state='active'
             AND COALESCE(active_member.origin_community_id,active_member.community_id)=IF(s.payer_id=?,COALESCE(provider.origin_community_id,provider.community_id),COALESCE(payer.origin_community_id,payer.community_id)))
         WHERE s.community_id IN (${scope}) AND (s.payer_id=? OR s.provider_id=?)
-        ORDER BY s.updated_at IS NULL, s.updated_at DESC,s.id DESC LIMIT 100`, [actor.id, actor.id, actor.id, ...districts, actor.id, actor.id]),
+        ORDER BY s.updated_at IS NULL, s.updated_at DESC,s.id DESC LIMIT 100`, [actor.id, actor.id, actor.id, actor.id, ...districts, actor.id, actor.id]),
       rows<{ delta: number | string, entry_order: number }>(db, `SELECT e.service_id,e.kind,e.delta,j.created_at,p.title,0 AS entry_order
         FROM time_entries e JOIN time_journals j USING(community_id,service_id,kind)
         JOIN services s ON (s.community_id,s.id)=(e.community_id,e.service_id)

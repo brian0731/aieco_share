@@ -11,6 +11,8 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
@@ -46,16 +48,41 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.view.View
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.core.view.doOnPreDraw
 import io.flutter.embedding.android.FlutterFragmentActivity
+import io.flutter.embedding.android.RenderMode
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.renderer.FlutterUiDisplayListener
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 
 class MainActivity : FlutterFragmentActivity() {
     private lateinit var bridge: WifiMeshBridge
+    private var launchArtwork: FrameLayout? = null
+    private var artworkTimeElapsed = false
+    private var flutterFrameReady = false
+    private val launchTimeout = Runnable {
+        artworkTimeElapsed = true
+        revealHomeIfReady()
+    }
+    private val launchPreviewListener = object : FlutterUiDisplayListener {
+        override fun onFlutterUiDisplayed() {
+            flutterFrameReady = true
+            revealHomeIfReady()
+        }
+
+        override fun onFlutterUiNoLongerDisplayed() = Unit
+    }
+
+    // A texture lets Android draw the window artwork while Flutter loads.
+    override fun getRenderMode(): RenderMode = RenderMode.texture
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        flutterEngine.renderer.addIsDisplayingFlutterUiListener(launchPreviewListener)
         bridge = WifiMeshBridge(this)
         MethodChannel(
             flutterEngine.dartExecutor.binaryMessenger,
@@ -65,12 +92,54 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    override fun cleanUpFlutterEngine(flutterEngine: FlutterEngine) {
+        flutterEngine.renderer.removeIsDisplayingFlutterUiListener(launchPreviewListener)
+        super.cleanUpFlutterEngine(flutterEngine)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) showLaunchArtwork()
         if (!::bridge.isInitialized) {
             bridge = WifiMeshBridge(this)
         }
         bridge.register()
+    }
+
+    private fun showLaunchArtwork() {
+        val artwork = getDrawable(R.drawable.lifebuoy_launch_art) as BitmapDrawable
+        val shading = View(this).apply {
+            setBackgroundColor(Color.BLACK)
+            alpha = 0.22f
+        }
+        val preview = FrameLayout(this).apply {
+            background = LaunchArtworkDrawable(resources, artwork.bitmap)
+            isClickable = true
+            addView(shading, FrameLayout.LayoutParams(-1, -1))
+        }
+        launchArtwork = preview
+        val decor = window.decorView as ViewGroup
+        decor.addView(preview, ViewGroup.LayoutParams(-1, -1))
+        preview.doOnPreDraw {
+            val startArtwork = Runnable {
+                shading.animate().alpha(0f).setDuration(160).start()
+                preview.postDelayed(launchTimeout, 2000)
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && preview.isHardwareAccelerated) {
+                preview.viewTreeObserver.registerFrameCommitCallback {
+                    preview.post(startArtwork)
+                }
+            } else {
+                preview.post(startArtwork)
+            }
+        }
+    }
+
+    private fun revealHomeIfReady() {
+        if (!artworkTimeElapsed || !flutterFrameReady) return
+        val artwork = launchArtwork ?: return
+        (artwork.parent as? ViewGroup)?.removeView(artwork)
+        launchArtwork = null
     }
 
     override fun onResume() {
@@ -88,6 +157,8 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     override fun onDestroy() {
+        launchArtwork?.removeCallbacks(launchTimeout)
+        launchArtwork = null
         if (::bridge.isInitialized) {
             bridge.unregister()
         }

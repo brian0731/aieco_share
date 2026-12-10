@@ -130,6 +130,7 @@ model items {
 }
 
 model member_credentials {
+  verified_phone String? @unique(map: "member_credentials_verified_phone_key") @db.VarChar(16)
   username      String  @id @db.VarChar(32)
   community_id  String  @db.VarChar(36)
   member_id     String  @db.VarChar(36)
@@ -210,7 +211,7 @@ model services {
   post_id                                            String          @db.Char(36)
   payer_id                                           String          @db.VarChar(36)
   provider_id                                        String          @db.VarChar(36)
-  minutes                                            Int             @db.UnsignedSmallInt
+  minutes                                            Int?            @db.UnsignedSmallInt
   payer_agreed                                       Boolean         @default(false)
   provider_agreed                                    Boolean         @default(false)
   payer_confirmed                                    Boolean         @default(false)
@@ -223,11 +224,23 @@ model services {
   members_services_community_id_provider_idTomembers members         @relation("services_community_id_provider_idTomembers", fields: [community_id, provider_id], references: [community_id, id], onDelete: NoAction, onUpdate: NoAction, map: "services_ibfk_3")
   time_journals                                      time_journals[]
   service_contacts                                   service_contacts[]
+  confirmation_locations                             service_confirmation_locations[]
 
   @@id([community_id, id])
   @@index([community_id, post_id], map: "services_post_lookup")
   @@index([community_id, payer_id], map: "community_id_2")
   @@index([community_id, provider_id], map: "community_id_3")
+}
+
+model service_confirmation_locations {
+  community_id String   @db.VarChar(36)
+  service_id   String   @db.Char(36)
+  member_id    String   @db.VarChar(36)
+  latitude     Float    @db.Double
+  longitude    Float    @db.Double
+  service      services @relation(fields: [community_id, service_id], references: [community_id, id], onDelete: Cascade, onUpdate: NoAction, map: "service_confirmation_locations_service_fk")
+
+  @@id([community_id, service_id, member_id])
 }
 
 model service_contacts {

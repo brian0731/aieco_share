@@ -52,6 +52,7 @@ test('Nitro and InnoDB time bank', { timeout: 60_000 }, async t => {
     ['helper', community, 'member', 0],
     ['repayment-payer', community, 'member', 60],
     ['repayment-provider', community, 'member', 60],
+    ['location-payer', community, 'member', 30], ['location-provider', community, 'member', 0],
     ['outsider', other, 'member', 60],
   ]) {
     const token = randomBytes(32).toString('base64url')
@@ -60,6 +61,11 @@ test('Nitro and InnoDB time bank', { timeout: 60_000 }, async t => {
       [tenant, id, id, role, balance, createHash('sha256').update(token).digest()])
   }
   async function request(actor, path, body, status = 200) {
+    if (body && body.minutes !== null && !Object.hasOwn(body, 'location') &&
+        (path.endsWith('/match') || path.endsWith('/agree'))) {
+      const longitude = 114.1 + [...tokens.keys()].indexOf(actor) / 1000
+      body = { ...body, location: { latitude: 22.3, longitude, accuracy: 3, captured_at: Date.now() } }
+    }
     const response = await fetch(base + path, {
       method: body == null ? 'GET' : 'POST',
       headers: { Authorization: 'Bearer ' + tokens.get(actor), 'Content-Type': 'application/json' },
@@ -93,6 +99,84 @@ test('Nitro and InnoDB time bank', { timeout: 60_000 }, async t => {
       'SELECT delta FROM time_entries WHERE community_id=? AND service_id=? ORDER BY delta', [community, id])
     return result.map(row => row.delta)
   }
+
+  await t.test('paid settlement can use saved locations and rejects nearby accounts', async () => {
+    const id = randomUUID()
+    const payer = 'location-payer'
+    const provider = 'location-provider'
+    await request(payer, 'posts', { id, kind: 'request', title: '定位驗收', area: '驗收區', ...agreement })
+    const location = { latitude: 22.3, longitude: 114.1, accuracy: 3, captured_at: Date.now() }
+    const payerLocation = { ...location, accuracy: 45 }
+    const providerLocation = { ...location, latitude: 22.30005 }
+    await request(provider, `posts/${id}/match`, { ...agreement, location: providerLocation })
+    const savedCount = async (serviceId = id) => {
+      const [[{ count }]] = await db.execute('SELECT COUNT(*) AS count FROM service_confirmation_locations WHERE community_id=? AND service_id=?', [community, serviceId])
+      return count
+    }
+    assert.equal(await savedCount(), 1)
+    await request(payer, `services/${id}/agree`, { ...agreement, location: undefined })
+    const url = `services/${id}/confirm`
+    const absent = await request(payer, url, agreement, 400)
+    assert.match(JSON.stringify(absent), /confirmation_location_required/)
+    await request(payer, `services/${id}/location`, { ...agreement, location: payerLocation })
+    assert.equal(await savedCount(), 2)
+    await request(payer, url, agreement)
+    const nearby = await request(provider, url, agreement, 409)
+    assert.match(JSON.stringify(nearby), /confirmation_locations_too_close/)
+    assert.deepEqual(await entries(id), [])
+    await request(provider, `services/${id}/cancel`, {})
+    assert.equal(await savedCount(), 0)
+    const capturedAt = Date.now()
+    const newMatch = await request(provider, `posts/${id}/match`, { ...agreement, location: { ...location, latitude: 22.3002, captured_at: capturedAt } })
+    await request(payer, `services/${newMatch.id}/agree`, { ...agreement, location: { ...payerLocation, captured_at: capturedAt } })
+    const confirm = `services/${newMatch.id}/confirm`
+    await request(payer, confirm, agreement)
+    const finished = await request(provider, confirm, agreement)
+    assert.equal(finished.state, 'settled')
+    assert.deepEqual(await entries(newMatch.id), [-30, 30])
+    assert.equal(await savedCount(newMatch.id), 0)
+  })
+
+  await t.test('matching checks the payer balance for requests and offers', async () => {
+    const requestId = randomUUID()
+    await request('new', 'posts', { id: requestId, kind: 'request', title: '餘額不足求助', area: '驗收區', minutes: 30 })
+    const rejectedRequest = await request('provider', `posts/${requestId}/match`, agreement, 409)
+    assert.match(JSON.stringify(rejectedRequest), /match_insufficient_balance/)
+    const offerId = randomUUID()
+    await request('provider', 'posts', { id: offerId, kind: 'offer', title: '餘額不足支援', area: '驗收區', minutes: 30 })
+    const rejectedOffer = await request('new', `posts/${offerId}/match`, agreement, 409)
+    assert.match(JSON.stringify(rejectedOffer), /match_insufficient_balance/)
+    const [[{ count }]] = await db.execute('SELECT COUNT(*) AS count FROM services WHERE community_id=? AND post_id IN (?,?)', [community, requestId, offerId])
+    assert.equal(count, 0)
+    await db.execute('UPDATE members SET balance=30 WHERE community_id=? AND id=?', [community, 'new'])
+    await request('new', `posts/${offerId}/match`, agreement)
+    await db.execute('UPDATE members SET balance=0 WHERE community_id=? AND id=?', [community, 'new'])
+    await request('new', `posts/${offerId}/match`, agreement) // Retry remains idempotent.
+    await request('new', `services/${offerId}/cancel`, {})
+  })
+
+  await t.test('free help can be matched, share contacts privately and complete without time entries', async () => {
+    const id = randomUUID()
+    await request('new', 'posts', { id, title: '免費求助', area: '驗收區', kind: 'free' })
+    const joined = await request('provider', `posts/${id}/match`, { minutes: null })
+    assert.equal(joined.minutes, null)
+    assert.equal(joined.payer_id, 'new')
+    await request('provider', `services/${id}/contact`, { phone: '12345678' })
+    await request('new', `services/${id}/contact`, { phone: '87654321' })
+    assert.equal((await request('new', 'home')).services.find(s => s.id === id).partner_contact, '12345678')
+    assert.equal((await request('provider', 'home')).services.find(s => s.id === id).partner_contact, '87654321')
+    assert.ok(!(await request('helper', 'home')).services.some(s => s.id === id))
+    assert.ok(!JSON.stringify(await request('guest', 'board')).includes('12345678'))
+    const [before] = await db.execute('SELECT id,balance FROM members WHERE community_id=? AND id IN (?,?) ORDER BY id', [community, 'new', 'provider'])
+    await request('new', `services/${id}/agree`, { minutes: null })
+    await request('provider', `services/${id}/confirm`, { minutes: null })
+    assert.equal((await request('new', `services/${id}/confirm`, { minutes: null })).state, 'settled')
+    const [after] = await db.execute('SELECT id,balance FROM members WHERE community_id=? AND id IN (?,?) ORDER BY id', [community, 'new', 'provider'])
+    assert.deepEqual(after, before)
+    assert.deepEqual(await entries(id), [])
+    await request('new', `services/${id}/rate`, { stars: 5 })
+    assert.equal((await request('new', 'home')).services.find(s => s.id === id).partner_contact, null)
+  })
 
   await t.test('joining records consent and both participants can cancel before settlement', async () => {
     for (const accept of [false, true]) {
@@ -216,7 +300,9 @@ test('Nitro and InnoDB time bank', { timeout: 60_000 }, async t => {
   })
 
   await t.test('insufficient balance does not partially confirm; free help needs no balance', async () => {
+    await db.execute('UPDATE members SET balance=30 WHERE community_id=? AND id=?', [community, 'payer'])
     const id = await pending()
+    await db.execute('UPDATE members SET balance=0 WHERE community_id=? AND id=?', [community, 'payer'])
     await request('payer', `services/${id}/confirm`, agreement)
     await request('provider', `services/${id}/confirm`, agreement, 409)
     assert.deepEqual(await entries(id), [])
@@ -295,9 +381,9 @@ test('Nitro and InnoDB time bank', { timeout: 60_000 }, async t => {
     for (const [reviewer, stars] of [['provider',5], ['new',4], ['helper',3]]) {
       const id = randomUUID()
       await request('payer', 'posts', { id, kind: 'offer', title: '驗收服務', area: '驗收區', minutes: 30 })
-      await request(reviewer, `posts/${id}/match`, {})
       // Restore fixture minutes directly in the isolated test database.
       await db.execute('UPDATE members SET balance=30 WHERE community_id=? AND id=?', [community,reviewer])
+      await request(reviewer, `posts/${id}/match`, {})
       for (const action of ['agree','confirm']) {
         await request('payer', `services/${id}/${action}`, agreement)
         await request(reviewer, `services/${id}/${action}`, agreement)
@@ -439,6 +525,10 @@ test('Nitro and InnoDB time bank', { timeout: 60_000 }, async t => {
     const helperHome = await request('signup-elsewhere', 'home')
     assert.equal(payerHome.account.balance, 30)
     assert.equal(helperHome.account.balance, 85)
+    const crossOffer = randomUUID()
+    await request('signup-elsewhere', 'posts', { id: crossOffer, kind: 'offer', title: '跨區餘額驗收', area: '東區', minutes: 31 })
+    const insufficient = await request('login', `posts/${crossOffer}/match`, { community_id: 'hk-eastern', minutes: 31 }, 409)
+    assert.match(JSON.stringify(insufficient), /match_insufficient_balance/)
     assert.equal(helperHome.account.opening_credit_remaining, 55)
     assert.equal(payerHome.entries.find(entry => entry.service_id === paid).delta, -30)
     assert.equal(helperHome.entries.find(entry => entry.service_id === paid).delta, 30)
@@ -505,7 +595,13 @@ test('Nitro and InnoDB time bank', { timeout: 60_000 }, async t => {
     const username = east.members[0].username
     const byUsername = await request('admin', 'admin/members?search=' + encodeURIComponent(username.toUpperCase()))
     assert.deepEqual(byUsername.members.map(member => member.username), [username])
-    assert.deepEqual(Object.keys(byUsername.members[0]).sort(), ['balance', 'district', 'id', 'name', 'role', 'username'])
+    assert.deepEqual(Object.keys(byUsername.members[0]).sort(), ['balance', 'community_id', 'district', 'id', 'name', 'role', 'username'])
+    const member = byUsername.members[0]
+    const memberPath = `admin/members/${member.id}?district=${member.community_id}`
+    const [[credential]] = await db.execute('SELECT verified_phone FROM member_credentials WHERE username=?', [username])
+    assert.deepEqual(await request('admin', memberPath), credential)
+    await request('payer', memberPath, null, 403)
+    await request('guest', memberPath, null, 401)
     await request('payer', 'admin/members?district=hk-eastern', null, 403)
     await request('admin', 'admin/members?district=' + other, null, 400)
 

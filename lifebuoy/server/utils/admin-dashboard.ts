@@ -1,4 +1,4 @@
-import { fail, rows, type Actor, type Db } from './database'
+import { boundedText, fail, rows, type Actor, type Db } from './database'
 import { hongKongDistrictIds } from './districts'
 import { reportQueue } from './moderation'
 
@@ -50,9 +50,20 @@ export async function adminMemberPage(db: Db, actor: Actor, input: Record<string
   const [total] = await rows<{ count: number }>(db, `SELECT COUNT(*) AS count ${from}`, params)
   const count = Number(total.count)
   const page = Math.min(requestedPage, Math.max(1, Math.ceil(count / pageSize)))
-  const members = await rows(db, `SELECT m.id,m.name,m.role,original.balance,c.name AS district,mc.username ${from}
+  const members = await rows(db, `SELECT m.id,m.community_id,m.name,m.role,original.balance,c.name AS district,mc.username ${from}
     ORDER BY m.name,m.community_id,m.id LIMIT ? OFFSET ?`, [...params, pageSize, (page - 1) * pageSize])
   return { members, total: count, page }
+}
+
+export async function adminMemberPhone(db: Db, actor: Actor, id: string, district: unknown) {
+  if (typeof district !== 'string' || !memberDistrictIds(actor).includes(district)) fail(400, 'invalid_district')
+  const [member] = await rows<{ verified_phone: string | null }>(db,
+    `SELECT mc.verified_phone FROM members m
+      LEFT JOIN member_credentials mc ON (mc.community_id,mc.member_id)=(m.community_id,m.id)
+      WHERE m.community_id=? AND m.id=? AND m.account_state='active'`,
+    [district, boundedText(id, 36, 'invalid_member')])
+  if (!member) fail(404, 'member_not_found')
+  return member
 }
 
 export async function adminDashboard(db: Db, actor: Actor) {

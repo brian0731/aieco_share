@@ -4,6 +4,7 @@ import type { H3Event } from 'h3'
 import type { Pool, PoolConnection } from 'mysql2/promise'
 import { boundedText, fail, lockMembership, rows, transaction, type Actor, type Db } from './database'
 import { requiredDistrict } from './districts'
+import { consumeRegistrationCode } from './whatsapp-verification'
 
 const derive = promisify(scrypt)
 const unknownSalt = randomBytes(16)
@@ -77,28 +78,36 @@ export async function registerMember(db: Pool, input: Record<string, unknown>) {
   const id = randomUUID()
   const salt = randomBytes(16)
   const hash = await passwordHash(password, salt)
-  try {
-    return await transaction(db, async conn => {
-      const [tenant] = await rows(conn, 'SELECT id FROM communities WHERE id=?', [community])
-      if (!tenant) fail(503, 'registration_unavailable')
+  const result = await transaction(db, async conn => {
+    const [tenant] = await rows(conn, 'SELECT id FROM communities WHERE id=?', [community])
+    if (!tenant) fail(503, 'registration_unavailable')
+    const phone = await consumeRegistrationCode(conn, input)
+    if (!phone) return null
+    await conn.execute(
+      'INSERT INTO members (community_id,id,name,balance) VALUES (?,?,?,?)',
+      [community, id, name, openingMinutes],
+    )
+    try {
       await conn.execute(
-        'INSERT INTO members (community_id,id,name,balance) VALUES (?,?,?,?)',
-        [community, id, name, openingMinutes],
+        'INSERT INTO member_credentials (username,community_id,member_id,password_salt,password_hash,verified_phone) VALUES (?,?,?,?,?,?)',
+        [username, community, id, salt, hash, phone],
       )
-      await conn.execute(
-        'INSERT INTO member_credentials (username,community_id,member_id,password_salt,password_hash) VALUES (?,?,?,?,?)',
-        [username, community, id, salt, hash],
-      )
-      await conn.execute(
-        'INSERT INTO time_opening_credits (community_id,member_id,minutes,applied_at) VALUES (?,?,?,UTC_TIMESTAMP(6))',
-        [community, id, openingMinutes],
-      )
-      return issueSession(conn, community, id)
-    })
-  } catch (error) {
-    if ((error as { code?: string }).code === 'ER_DUP_ENTRY') fail(409, 'username_taken')
-    throw error
-  }
+    } catch (error) {
+      const duplicate = error as { code?: string; sqlMessage?: string }
+      if (duplicate.code === 'ER_DUP_ENTRY') {
+        if (/\bmember_credentials_verified_phone_key['`"]?$/.test(duplicate.sqlMessage ?? '')) fail(409, 'verified_phone_taken')
+        fail(409, 'username_taken')
+      }
+      throw error
+    }
+    await conn.execute(
+      'INSERT INTO time_opening_credits (community_id,member_id,minutes,applied_at) VALUES (?,?,?,UTC_TIMESTAMP(6))',
+      [community, id, openingMinutes],
+    )
+    return issueSession(conn, community, id)
+  })
+  if (!result) fail(400, 'invalid_verification_code')
+  return result
 }
 
 export async function loginMember(db: Pool, input: Record<string, unknown>) {
