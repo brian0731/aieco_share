@@ -177,21 +177,48 @@ void main() {
       await tester.pumpAndSettle();
 
       if (key == '社區互助') {
-        final filters = find.byType(ChoiceChip);
-        expect(filters, findsNWidgets(4));
-        final bounds = tester.getRect(filters.first);
-        var previousRight = bounds.right;
-        for (final filter in filters.evaluate().skip(1)) {
-          final rect = tester.getRect(find.byWidget(filter.widget));
-          expect(rect.top, closeTo(bounds.top, 1));
-          expect(rect.right, lessThanOrEqualTo(320));
-          final spacing = rect.left - previousRight;
-          expect(spacing, inInclusiveRange(5, 10));
-          previousRight = rect.right;
+        const labels = ['全部', '找支援', '我能幫忙', '免費求助'];
+        final filters = labels
+            .map((label) => find.widgetWithText(OutlinedButton, label))
+            .toList();
+        final surfaces = filters
+            .map(
+              (filter) =>
+                  find.descendant(of: filter, matching: find.byType(Material)),
+            )
+            .toList();
+
+        void expectFilterLayout() {
+          final buttons = surfaces.map(tester.getRect).toList();
+          final search = tester.getRect(find.byType(TextField));
+          expect(buttons.first.left, closeTo(search.left, 1));
+          expect(buttons.last.right, closeTo(search.right, 1));
+          for (var index = 0; index < buttons.length; index++) {
+            final button = buttons[index];
+            expect(button.height, 52);
+            expect(button.top, closeTo(buttons.first.top, 1));
+            if (index > 0) {
+              expect(button.left - buttons[index - 1].right, closeTo(8, 1));
+            }
+          }
         }
-        await tester.tap(find.widgetWithText(ChoiceChip, '免費求助'));
+
+        expectFilterLayout();
+        for (final (index, filter) in filters.indexed) {
+          await tester.tap(filter);
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<Material>(surfaces[index]).color,
+            Theme.of(tester.element(filter)).colorScheme.primary,
+          );
+        }
+        tester.platformDispatcher.textScaleFactorTestValue = 1.4;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
         await tester.pumpAndSettle();
-        expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '免費求助')).selected, isTrue);
+        expectFilterLayout();
+        expect(tester.takeException(), isNull);
+        tester.platformDispatcher.clearTextScaleFactorTestValue();
+        await tester.pumpAndSettle();
       }
 
       final banner = find.byType(LifebuoyIllustration);

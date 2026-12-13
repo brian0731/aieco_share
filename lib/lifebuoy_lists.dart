@@ -229,6 +229,7 @@ extension _LifebuoyLists on _LifebuoyHomeState {
 
   Widget feed() {
     final query = postSearch.text;
+    final colors = Theme.of(context).colorScheme;
     final filtered = list('posts')
         .where((post) => postFilter == 'all' || post['kind'] == postFilter)
         .where((post) => matchesPost(query, post))
@@ -263,24 +264,44 @@ extension _LifebuoyLists on _LifebuoyHomeState {
         label: '搜尋服務、地區或發佈者',
         onChanged: updateSearch,
       ),
-      const SizedBox(height: 8),
+      const SizedBox(height: 10),
       Row(
-        mainAxisAlignment: MainAxisAlignment.center,
         children: [
-          for (final entry in _postKinds.entries.indexed) ...[
-            if (entry.$1 > 0) const SizedBox(width: 6),
-            ChoiceChip(
-              selected: postFilter == entry.$2.key,
-              visualDensity: VisualDensity.compact,
-              labelPadding: const EdgeInsets.symmetric(horizontal: 4),
-              padding: EdgeInsets.zero,
-              label: Text(
-                entry.$2.value,
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(
-                  fontSize: 12,
+          for (final (index, entry) in _postKinds.entries.indexed) ...[
+            if (index > 0) const SizedBox(width: 8),
+            Expanded(
+              child: SizedBox(
+                height: 52,
+                child: Semantics(
+                  selected: postFilter == entry.key,
+                  child: OutlinedButton(
+                    onPressed: () => selectPostFilter(entry.key),
+                    style: OutlinedButton.styleFrom(
+                      padding: const EdgeInsets.symmetric(horizontal: 3),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                      backgroundColor: postFilter == entry.key
+                          ? colors.primary
+                          : colors.surface,
+                      foregroundColor: postFilter == entry.key
+                          ? colors.onPrimary
+                          : colors.onSurface,
+                      side: BorderSide(
+                        color: postFilter == entry.key
+                            ? colors.primary
+                            : colors.outlineVariant,
+                      ),
+                      textStyle: const TextStyle(
+                        fontSize: 14,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    child: FittedBox(
+                      fit: BoxFit.scaleDown,
+                      child: Text(entry.value, maxLines: 1),
+                    ),
+                  ),
                 ),
               ),
-              onSelected: (_) => selectPostFilter(entry.$2.key),
             ),
           ],
         ],
