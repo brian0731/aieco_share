@@ -264,15 +264,28 @@ extension _LifebuoyLists on _LifebuoyHomeState {
         onChanged: updateSearch,
       ),
       const SizedBox(height: 8),
-      Wrap(
-        spacing: 8,
-        runSpacing: 4,
+      Row(
         children: [
           for (final entry in _postKinds.entries)
-            ChoiceChip(
-              selected: postFilter == entry.key,
-              label: Text(entry.value),
-              onSelected: (_) => selectPostFilter(entry.key),
+            Expanded(
+              child: Center(
+                child: ChoiceChip(
+                  selected: postFilter == entry.key,
+                  showCheckmark: false,
+                  visualDensity: VisualDensity.compact,
+                  labelPadding: const EdgeInsets.symmetric(horizontal: 2),
+                  label: FittedBox(
+                    fit: BoxFit.scaleDown,
+                    child: Text(
+                      entry.value,
+                      style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                        fontSize: 12,
+                      ),
+                    ),
+                  ),
+                  onSelected: (_) => selectPostFilter(entry.key),
+                ),
+              ),
             ),
         ],
       ),

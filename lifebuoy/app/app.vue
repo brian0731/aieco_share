@@ -6,6 +6,22 @@ type Action = { label: string, subject: string, path: string, body: Record<strin
 type View = SectionKey | 'overview'
 const sessionKey = 'lifebuoy.admin.session'
 const token = ref('')
+const authMode = ref<'login' | 'register'>('login')
+const authUsername = ref('')
+const authPassword = ref('')
+const authConfirm = ref('')
+const authEmail = ref('')
+const setupCode = ref('')
+const challenge = ref('')
+const emailCode = ref('')
+const adminOpen = ref(false)
+const adminList = ref<Array<{ id: string, username: string, email: string }>>([])
+const adminMode = ref<'list' | 'register' | 'password'>('list')
+const currentPassword = ref('')
+const newPassword = ref('')
+const newPasswordConfirm = ref('')
+const authMessage = ref('')
+const bootstrapRegistrationAvailable = ref(false)
 const dashboard = ref<AdminDashboard>()
 const restoringSession = ref(true)
 const busy = ref(false)
@@ -161,8 +177,19 @@ watch([section, district, query, page, dashboard], async ([current, selected, se
 }, { flush: 'post' })
 
 const errorText: Record<string, string> = {
-  invalid_token: '登入識別碼無效或已過期。',
-  token_required: '請輸入有效的管理員登入識別碼。',
+  invalid_token: '登入已過期，請重新登入。',
+  token_required: '請先登入管理員帳號。',
+  invalid_username: '帳號須為 3 至 32 個英文字母、數字或底線。',
+  invalid_password: '密碼須為最少 12 個字元。',
+  invalid_email: '請輸入有效的電郵地址。',
+  incorrect_credentials: '帳號或密碼不正確。',
+  invalid_setup_code: '首次設定碼不正確或未設定。',
+  invalid_code: '驗證碼不正確、已過期或嘗試次數過多。',
+  admin_exists: '帳號或電郵已被使用。',
+  mail_unavailable: '電郵服務尚未設定，請檢查伺服器的 SMTP 設定。',
+  mail_send_failed: '無法發送驗證電郵，請檢查 SMTP 設定。',
+  try_again_later: '操作過於頻繁，請稍後再試。',
+  cannot_delete_self: '不能刪除目前登入的帳號。',
   admin_required: '此帳戶沒有管理權限。',
   insufficient_balance: '會員餘額不足以執行相抵更正。',
   invalid_transition: '紀錄狀態已變更，請更新後重試。',
@@ -172,6 +199,92 @@ const errorText: Record<string, string> = {
   invalid_district: '無法處理此地區的刊登。',
   settings_unavailable: '無法讀取顯示設定，請檢查資料庫更新。',
   listing_not_withdrawn: '請先下架刊登，再從後台列表刪除。',
+}
+
+function authError(problem: unknown) {
+  const response = problem as { data?: { statusMessage?: string } }
+  return errorText[response.data?.statusMessage ?? ''] ?? '暫時無法完成，請稍後重試。'
+}
+
+async function authPost<T>(path: string, body: Record<string, string>, session = token.value) {
+  return $fetch<T>('/api/v1/admin-auth/' + path, {
+    method: 'POST', headers: session ? { Authorization: 'Bearer ' + session } : {}, body,
+  })
+}
+
+async function requestAdminCode(register: boolean) {
+  error.value = ''
+  authMessage.value = ''
+  if (register && authPassword.value !== authConfirm.value) { error.value = '兩次輸入的密碼不同。'; return }
+  busy.value = true
+  try {
+    const response = await authPost<{ challenge: string }>(register ? 'register-code' : 'login-code', {
+      username: authUsername.value, password: authPassword.value, email: authEmail.value, setup_code: setupCode.value,
+    })
+    challenge.value = response.challenge
+    authPassword.value = ''
+    authConfirm.value = ''
+    authMessage.value = '驗證碼已發送到電郵，請在 10 分鐘內輸入。'
+  } catch (problem) { error.value = authError(problem) } finally { busy.value = false }
+}
+
+async function refreshAdminSetupStatus() {
+  try {
+    const status = await $fetch<{ bootstrapRegistrationAvailable: boolean }>('/api/v1/admin-auth/status', { cache: 'no-store' })
+    bootstrapRegistrationAvailable.value = status.bootstrapRegistrationAvailable
+    if (!bootstrapRegistrationAvailable.value && authMode.value === 'register') authMode.value = 'login'
+  } catch {
+    bootstrapRegistrationAvailable.value = false
+  }
+}
+
+async function verifyAdminCode() {
+  busy.value = true
+  error.value = ''
+  try {
+    const response = await authPost<{ token?: string, registered?: boolean }>('verify', { challenge: challenge.value, code: emailCode.value, setup_code: setupCode.value })
+    if (response.token) { token.value = response.token; storeSession(token.value) }
+    challenge.value = ''
+    emailCode.value = ''
+    setupCode.value = ''
+    authMessage.value = ''
+    await refreshAdminSetupStatus()
+    if (response.registered) { authMessage.value = '管理員已登記，可以在清單中管理。'; adminMode.value = 'list'; await openAdminManagement() }
+    else adminOpen.value = false
+  } catch (problem) { error.value = authError(problem); return } finally { busy.value = false }
+  await load()
+}
+
+async function openAdminManagement() {
+  adminOpen.value = true
+  adminMode.value = 'list'
+  error.value = ''
+  challenge.value = ''
+  try { adminList.value = (await call<{ admins: typeof adminList.value }>('admin-auth/list')).admins }
+  catch (problem) { error.value = authError(problem) }
+}
+
+async function deleteAdmin(id: string) {
+  if (!window.confirm('確定刪除這個管理員帳號？')) return
+  busy.value = true
+  error.value = ''
+  try {
+    await authPost('delete', { id })
+    adminList.value = (await call<{ admins: typeof adminList.value }>('admin-auth/list')).admins
+  } catch (problem) { error.value = authError(problem) } finally { busy.value = false }
+}
+
+async function changeAdminPassword() {
+  error.value = ''
+  if (newPassword.value !== newPasswordConfirm.value) { error.value = '兩次輸入的新密碼不同。'; return }
+  busy.value = true
+  try {
+    await authPost('password', { current_password: currentPassword.value, new_password: newPassword.value })
+    currentPassword.value = ''; newPassword.value = ''; newPasswordConfirm.value = ''
+    adminOpen.value = false
+    signOut()
+    authMessage.value = '密碼已更新，請重新登入。'
+  } catch (problem) { error.value = authError(problem) } finally { busy.value = false }
 }
 
 function storeSession(value: string) {
@@ -184,6 +297,7 @@ function storeSession(value: string) {
 }
 
 onMounted(async () => {
+  await refreshAdminSetupStatus()
   try {
     token.value = window.sessionStorage.getItem(sessionKey) ?? ''
   } catch {
@@ -299,6 +413,7 @@ function badge(key: SectionKey, row: AdminRow) {
 }
 
 function signOut() {
+  if (token.value) void authPost('logout', {}).catch(() => {})
   storeSession('')
   dashboard.value = undefined
   token.value = ''
@@ -324,12 +439,23 @@ useHead({ title: '社區救生圈管理', htmlAttrs: { lang: 'zh-Hant-HK' } })
           <h1 class="text-xl font-semibold">社區救生圈管理</h1>
         </div>
         <p v-if="restoringSession" role="status" class="text-sm text-muted">正在驗證登入…</p>
-        <form v-else class="space-y-4" @submit.prevent="load()">
-          <UFormField label="管理員登入識別碼">
-            <UInput v-model="token" icon="i-lucide-key-round" type="password" autocomplete="off" required :disabled="busy" class="w-full" />
-          </UFormField>
+        <form v-else class="space-y-4" @submit.prevent="challenge ? verifyAdminCode() : requestAdminCode(authMode === 'register')">
+          <template v-if="!challenge">
+            <UFormField label="管理員帳號" required><UInput v-model="authUsername" autocomplete="username" required :disabled="busy" class="w-full" /></UFormField>
+            <UFormField label="密碼" required><UInput v-model="authPassword" type="password" :autocomplete="authMode === 'login' ? 'current-password' : 'new-password'" required :disabled="busy" class="w-full" /></UFormField>
+            <template v-if="authMode === 'register'">
+              <UFormField label="確認密碼" required><UInput v-model="authConfirm" type="password" autocomplete="new-password" required class="w-full" /></UFormField>
+              <UFormField label="驗證電郵" required><UInput v-model="authEmail" type="email" autocomplete="email" required class="w-full" /></UFormField>
+              <UFormField label="首次設定碼" required><UInput v-model="setupCode" type="password" required class="w-full" /></UFormField>
+              <p class="text-sm text-muted">密碼最少 12 個字元。首次設定碼由伺服器管理員設定。</p>
+            </template>
+          </template>
+          <UFormField v-else label="電郵驗證碼" required><UInput v-model="emailCode" inputmode="numeric" maxlength="6" autocomplete="one-time-code" required class="w-full" /></UFormField>
+          <UAlert v-if="authMessage" color="success" variant="soft" :title="authMessage" />
           <UAlert v-if="error" color="error" variant="soft" :title="error" />
-          <UButton type="submit" block :loading="busy" :disabled="!token.trim()" label="登入" />
+          <UButton type="submit" block :loading="busy" :label="challenge ? '確認驗證碼' : '發送電郵驗證碼'" />
+          <UButton v-if="challenge" type="button" block variant="ghost" label="返回" @click="challenge = ''; emailCode = ''; authMessage = ''" />
+          <UButton v-if="!challenge && bootstrapRegistrationAvailable" type="button" block variant="ghost" :label="authMode === 'login' ? '首次登記管理員' : '返回登入'" @click="authMode = authMode === 'login' ? 'register' : 'login'; error = ''" />
         </form>
       </UCard>
     </main>
@@ -356,6 +482,7 @@ useHead({ title: '社區救生圈管理', htmlAttrs: { lang: 'zh-Hant-HK' } })
             <template #leading><UDashboardSidebarToggle /></template>
             <template #right>
               <UButton icon="i-lucide-refresh-cw" label="更新" color="neutral" variant="ghost" :loading="busy" @click="load()" />
+              <UButton icon="i-lucide-users-round" label="管理員" color="neutral" variant="ghost" :disabled="busy" @click="openAdminManagement" />
               <UButton icon="i-lucide-log-out" label="登出" color="neutral" variant="ghost" :disabled="busy" @click="signOut" />
             </template>
           </UDashboardNavbar>
@@ -442,6 +569,35 @@ useHead({ title: '社區救生圈管理', htmlAttrs: { lang: 'zh-Hant-HK' } })
         </template>
       </UDashboardPanel>
     </UDashboardGroup>
+
+    <UModal v-model:open="adminOpen" title="管理員帳號">
+      <template #body>
+        <div class="space-y-4">
+          <UAlert v-if="error" color="error" variant="soft" :title="error" />
+          <UAlert v-if="authMessage" color="success" variant="soft" :title="authMessage" />
+          <template v-if="adminMode === 'list'">
+            <ul class="divide-y divide-default"><li v-for="admin in adminList" :key="admin.id" class="flex items-center justify-between gap-3 py-3"><span><strong>{{ admin.username }}</strong><span class="block text-sm text-muted">{{ admin.email }}</span></span><UButton label="刪除" color="error" variant="ghost" :disabled="busy" @click="deleteAdmin(admin.id)" /></li></ul>
+            <div class="flex flex-wrap gap-2"><UButton label="新增管理員" @click="adminMode = 'register'; authUsername = ''; authEmail = ''; authPassword = ''; authConfirm = ''; error = ''" /><UButton label="更改密碼" color="neutral" variant="outline" @click="adminMode = 'password'; error = ''" /></div>
+          </template>
+          <form v-else-if="adminMode === 'register'" class="space-y-4" @submit.prevent="challenge ? verifyAdminCode() : requestAdminCode(true)">
+            <template v-if="!challenge">
+              <UFormField label="管理員帳號" required><UInput v-model="authUsername" required class="w-full" /></UFormField>
+              <UFormField label="驗證電郵" required><UInput v-model="authEmail" type="email" required class="w-full" /></UFormField>
+              <UFormField label="密碼（最少 12 個字元）" required><UInput v-model="authPassword" type="password" required class="w-full" /></UFormField>
+              <UFormField label="確認密碼" required><UInput v-model="authConfirm" type="password" required class="w-full" /></UFormField>
+            </template>
+            <UFormField v-else label="電郵驗證碼" required><UInput v-model="emailCode" inputmode="numeric" maxlength="6" required class="w-full" /></UFormField>
+            <div class="flex gap-2"><UButton type="submit" :loading="busy" :label="challenge ? '確認並登記' : '發送驗證碼'" /><UButton type="button" label="返回" color="neutral" variant="outline" @click="adminMode = 'list'; challenge = ''; authMessage = ''; error = ''" /></div>
+          </form>
+          <form v-else class="space-y-4" @submit.prevent="changeAdminPassword">
+            <UFormField label="目前密碼" required><UInput v-model="currentPassword" type="password" autocomplete="current-password" required class="w-full" /></UFormField>
+            <UFormField label="新密碼（最少 12 個字元）" required><UInput v-model="newPassword" type="password" autocomplete="new-password" required class="w-full" /></UFormField>
+            <UFormField label="確認新密碼" required><UInput v-model="newPasswordConfirm" type="password" autocomplete="new-password" required class="w-full" /></UFormField>
+            <div class="flex gap-2"><UButton type="submit" label="更改密碼" :loading="busy" /><UButton type="button" label="返回" color="neutral" variant="outline" @click="adminMode = 'list'; error = ''" /></div>
+          </form>
+        </div>
+      </template>
+    </UModal>
 
     <UModal v-model:open="recordOpen" :title="(section ? sections[section].label : '') + '詳情'">
       <template #body>

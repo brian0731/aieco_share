@@ -29,13 +29,18 @@ export async function rows<T>(db: Db, sql: string, args: unknown[] = []) {
 export async function authenticate(event: H3Event, db: Db) {
   setResponseHeader(event, 'Cache-Control', 'no-store')
   const digest = bearerDigest(event)
+  const [admin] = await rows<Actor>(db, `SELECT m.id,m.community_id,m.role
+    FROM admin_sessions s JOIN admin_accounts a ON a.id=s.admin_id
+    JOIN members m ON (m.community_id,m.id)=(a.community_id,a.member_id)
+    WHERE s.token_hash=? AND s.expires_at>UTC_TIMESTAMP(6) AND m.account_state='active' AND m.role='admin'`, [digest])
+  if (admin) return admin
   const [session] = await rows<Actor>(db, `SELECT m.id,m.community_id,m.role
     FROM member_sessions s JOIN members m ON (m.community_id,m.id)=(s.community_id,s.member_id)
     WHERE s.token_hash=? AND s.expires_at>UTC_TIMESTAMP(6) AND m.account_state='active'`, [digest])
-  if (session) return session
+  if (session) return { ...session, role: 'member' as const }
   const [actor] = await rows<Actor>(db, "SELECT id,community_id,role FROM members WHERE token_hash=? AND account_state='active'", [digest])
   if (!actor) fail(401, 'invalid_token')
-  return actor
+  return { ...actor, role: 'member' as const }
 }
 
 export async function lockMembership(db: PoolConnection, actor: Actor) {

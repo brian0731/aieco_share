@@ -12,6 +12,51 @@ model app_settings {
   show_withdrawn_listings Boolean @default(true)
 }
 
+model admin_accounts {
+  id            String   @id @db.Char(36)
+  username      String   @unique @db.VarChar(32)
+  email         String   @unique @db.VarChar(254)
+  community_id  String   @db.VarChar(36)
+  member_id     String   @db.VarChar(36)
+  password_salt Bytes    @db.Binary(16)
+  password_hash Bytes    @db.Binary(64)
+  created_at    DateTime @default(now()) @db.DateTime(6)
+
+  @@unique([community_id, member_id], map: "admin_member")
+}
+
+model admin_sessions {
+  token_hash Bytes    @id @db.Binary(32)
+  admin_id   String   @db.Char(36)
+  expires_at DateTime @db.DateTime(6)
+
+  @@index([admin_id])
+}
+
+model admin_challenges {
+  id            String   @id @db.Char(64)
+  purpose       admin_challenges_purpose
+  username      String   @db.VarChar(32)
+  email         String   @db.VarChar(254)
+  password_salt Bytes?   @db.Binary(16)
+  password_hash Bytes?   @db.Binary(64)
+  code_hash     Bytes    @db.Binary(32)
+  attempts      Int      @default(0)
+  expires_at    DateTime @db.DateTime(6)
+  created_at    DateTime @default(now()) @db.DateTime(6)
+
+  @@index([expires_at])
+}
+
+enum admin_challenges_purpose {
+  register
+  login
+}
+
+model admin_setup_lock {
+  id Int @id @db.TinyInt
+}
+
 model audit_log {
   id           BigInt   @id @default(autoincrement())
   community_id String   @db.VarChar(36)

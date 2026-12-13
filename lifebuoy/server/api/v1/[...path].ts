@@ -9,6 +9,7 @@ import { adminDashboard, adminDisputeDistrictIds, adminMemberPage, adminMemberPh
 import { changeMemberSettings } from '../../utils/member-settings'
 import { reportContent, resolveReport } from '../../utils/moderation'
 import { checkChatModeration, prepareMemberMessage } from '../../utils/member-chat'
+import { adminAuth } from '../../utils/admin-auth'
 
 async function publicBoard(db: Db, communities: readonly string[]) {
   const districtParameters = communities.map(() => '?').join(',')
@@ -37,6 +38,7 @@ export default defineEventHandler(async (event) => {
   const db = database(event)
   const [resource, id, action, ...extra] = (getRouterParam(event, 'path') ?? '').split('/')
   if (extra.length) fail(404, 'unknown_route')
+  if (resource === 'admin-auth' && id && !action) return adminAuth(event, id)
   if (event.method === 'GET' && resource === 'board' && !id) {
     setResponseHeader(event, 'Cache-Control', 'no-store')
     return publicBoard(db, [...hongKongDistrictIds, 'demo'])

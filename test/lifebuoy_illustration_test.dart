@@ -176,6 +176,17 @@ void main() {
       );
       await tester.pumpAndSettle();
 
+      if (key == '社區互助') {
+        final filters = find.byType(ChoiceChip);
+        expect(filters, findsNWidgets(4));
+        final bounds = tester.getRect(filters.first);
+        for (final filter in filters.evaluate().skip(1)) {
+          final rect = tester.getRect(find.byWidget(filter.widget));
+          expect(rect.top, closeTo(bounds.top, 1));
+          expect(rect.right, lessThanOrEqualTo(320));
+        }
+      }
+
       final banner = find.byType(LifebuoyIllustration);
       if (key != '光網聊天') {
         expect(banner, findsOneWidget);
