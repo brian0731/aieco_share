@@ -35,7 +35,7 @@ class _AccountPageState extends State<_AccountPage> {
   bool registering = false;
   bool obscurePassword = true;
   bool busy = false;
-  bool acceptedTerms = false;
+  bool acceptedTerms = true;
   String? districtId;
   String? error;
   String? sendError;
@@ -413,6 +413,7 @@ class _AccountPageState extends State<_AccountPage> {
                         label: const Text('指紋／生物認證登入'),
                       ),
                     if (busy) const LinearProgressIndicator(),
+                    const SizedBox(height: 20),
                     TextButton(
                       onPressed: busy
                           ? null

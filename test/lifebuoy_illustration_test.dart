@@ -330,17 +330,22 @@ void main() {
     );
     expect(asset?.lengthInBytes, greaterThan(10000));
     expect(find.byType(TextFormField).hitTestable(), findsNWidgets(2));
+    final login = find.widgetWithText(FilledButton, '登入');
+    final createAccount = find.widgetWithText(TextButton, '建立帳號');
+    final terms = find.byType(CheckboxListTile);
+    expect(login.hitTestable(), findsOneWidget);
+    expect(tester.widget<CheckboxListTile>(terms).value, isTrue);
     expect(
-      find.widgetWithText(FilledButton, '登入').hitTestable(),
-      findsOneWidget,
+      tester.getRect(createAccount).top - tester.getRect(login).bottom,
+      greaterThanOrEqualTo(20),
     );
 
     await tester.scrollUntilVisible(
-      find.text('建立帳號'),
+      createAccount,
       180,
       scrollable: find.byType(Scrollable).last,
     );
-    await tester.tap(find.text('建立帳號'));
+    await tester.tap(createAccount);
     await tester.pumpAndSettle();
     expect(banner, findsOneWidget);
     expect(find.text('香港地區（必選）'), findsOneWidget);
