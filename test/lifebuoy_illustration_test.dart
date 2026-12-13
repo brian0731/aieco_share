@@ -180,11 +180,18 @@ void main() {
         final filters = find.byType(ChoiceChip);
         expect(filters, findsNWidgets(4));
         final bounds = tester.getRect(filters.first);
+        var previousRight = bounds.right;
         for (final filter in filters.evaluate().skip(1)) {
           final rect = tester.getRect(find.byWidget(filter.widget));
           expect(rect.top, closeTo(bounds.top, 1));
           expect(rect.right, lessThanOrEqualTo(320));
+          final spacing = rect.left - previousRight;
+          expect(spacing, inInclusiveRange(5, 10));
+          previousRight = rect.right;
         }
+        await tester.tap(find.widgetWithText(ChoiceChip, '免費求助'));
+        await tester.pumpAndSettle();
+        expect(tester.widget<ChoiceChip>(find.widgetWithText(ChoiceChip, '免費求助')).selected, isTrue);
       }
 
       final banner = find.byType(LifebuoyIllustration);
