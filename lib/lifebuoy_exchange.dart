@@ -430,8 +430,11 @@ extension _ExchangePages on _LifebuoyHomeState {
   }
 
   Future<void> showReputation(Json member) async {
+    final params = Uri(
+      queryParameters: {'district': member['community_id'].toString()},
+    );
     final profile = await api(
-      'members/${Uri.encodeComponent(member['id'].toString())}',
+      'members/${Uri.encodeComponent(member['id'].toString())}?${params.query}',
     );
     if (!mounted) return;
     final count = profile['count'];
@@ -443,6 +446,8 @@ extension _ExchangePages on _LifebuoyHomeState {
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
+            Text(profile['district'].toString()),
+            const SizedBox(height: 8),
             memberRating(profile),
             const SizedBox(height: 8),
             Text('$count 則評價'),

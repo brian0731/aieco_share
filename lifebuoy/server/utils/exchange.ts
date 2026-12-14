@@ -84,8 +84,8 @@ export async function proposeExchange(db: PoolConnection, actor: Actor, input: I
     return retried
   }
   for (const item of items.values()) if (item.withdrawn || item.exchanged || item.reserved_by) fail(409, 'item_unavailable')
-  await db.execute(`INSERT INTO exchanges (community_id,id,offered_community_id,offered_id,wanted_id,proposer_id,owner_id,meeting)
-    VALUES (?,?,?,?,?,?,?,?)`, [community,id,offeredCommunity,offered,wanted,actor.id,owner,meeting])
+  await db.execute(`INSERT INTO exchanges (community_id,id,offered_community_id,offered_id,wanted_id,proposer_id,owner_id,meeting,created_at)
+    VALUES (?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 8 HOUR)`, [community,id,offeredCommunity,offered,wanted,actor.id,owner,meeting])
   await audit(db, actor, 'propose_exchange', id)
   return lockExchange(db, actor, id)
 }
@@ -103,13 +103,13 @@ export async function updateExchangeContact(db: PoolConnection, actor: Actor, id
   return { ok: true }
 }
 
-export async function changeExchange(db: PoolConnection, actor: Actor, id: string, action: string) {
-  const current = await lockExchange(db, actor, id)
+export async function changeExchange(db: PoolConnection, actor: Actor, id: string, action: string, community = actor.community_id) {
+  const tradeActor = { ...actor, community_id: community }
+  const current = await lockExchange(db, tradeActor, id)
   const proposer = actor.id === current.proposer_id
   const owner = actor.id === current.owner_id
-  const community = actor.community_id
   if (!proposer && !owner && !(action === 'expire' && actor.role === 'admin')) fail(403, 'participant_required')
-  await blockDispute(db, actor, 'exchange', id)
+  await blockDispute(db, tradeActor, 'exchange', id)
   if (action === 'accept') {
     if (!owner) fail(403, 'item_owner_required')
     if (current.state === 'reserved' && !current.expired) return current
@@ -149,6 +149,6 @@ export async function changeExchange(db: PoolConnection, actor: Actor, id: strin
   } else {
     fail(404, 'unknown_action')
   }
-  await audit(db, actor, action + '_exchange', id)
-  return lockExchange(db, actor, id)
+  await audit(db, actor, action + '_exchange', id, undefined, community)
+  return lockExchange(db, tradeActor, id)
 }

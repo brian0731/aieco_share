@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { DropdownMenuItem, NavigationMenuItem, TableColumn } from '@nuxt/ui'
-import { displayValue, sections, statusKey, type AdminDashboard, type AdminMemberPage, type AdminRow, type SectionKey } from './utils/admin-display'
+import { displayValue, formatAdminDate, sections, statusKey, type AdminDashboard, type AdminListPage, type AdminMemberPage, type AdminRow, type DateOrder, type SectionKey } from './utils/admin-display'
 
 type Action = { label: string, subject: string, path: string, body: Record<string, string>, needsReason?: boolean }
 type View = SectionKey | 'overview'
@@ -15,7 +15,8 @@ const setupCode = ref('')
 const challenge = ref('')
 const emailCode = ref('')
 const adminOpen = ref(false)
-const adminList = ref<Array<{ id: string, username: string, email: string }>>([])
+const adminList = ref<Array<{ id: string, username: string, email: string, created_at: string }>>([])
+const adminSort = ref<DateOrder>('desc')
 const adminMode = ref<'list' | 'register' | 'password'>('list')
 const currentPassword = ref('')
 const newPassword = ref('')
@@ -32,9 +33,15 @@ const sidebarOpen = ref(false)
 const query = ref('')
 const page = ref(1)
 const district = ref('all')
-const memberPage = ref<AdminMemberPage>()
-const membersLoading = ref(false)
-const membersError = ref('')
+const listPage = ref<AdminListPage>()
+const listLoading = ref(false)
+const listError = ref('')
+const dateSort = ref<DateOrder>('desc')
+const exporting = ref(false)
+const dateOptions = [
+  { label: '建立日期 · 新到舊', value: 'desc' },
+  { label: '建立日期 · 舊到新', value: 'asc' },
+]
 const pendingAction = ref<Action>()
 const actionOpen = ref(false)
 const reason = ref('')
@@ -56,7 +63,6 @@ function navigate(next: View) {
   view.value = next
   query.value = ''
   sidebarOpen.value = false
-  if (next === 'reports' || next === 'disputes') void load()
 }
 
 const navigation = computed<NavigationMenuItem[]>(() => [
@@ -77,19 +83,8 @@ const columns = computed<TableColumn<AdminRow>[]>(() => {
   ]
 })
 
-const results = computed(() => {
-  const key = section.value
-  if (!key || key === 'members' || !dashboard.value) return []
-  const words = query.value.toLowerCase().trim().split(/\s+/).filter(Boolean)
-  return dashboard.value[key].filter((row) => {
-    const text = sections[key].columns.map(([field]) => displayValue(key, row, field)).join(' ').toLowerCase()
-    return words.every(word => text.includes(word))
-  })
-})
-const visibleRows = computed(() => section.value === 'members'
-  ? memberPage.value?.members ?? []
-  : results.value.slice((page.value - 1) * pageSize, page.value * pageSize))
-const resultsTotal = computed(() => section.value === 'members' ? memberPage.value?.total ?? 0 : results.value.length)
+const visibleRows = computed(() => listPage.value?.records ?? [])
+const resultsTotal = computed(() => listPage.value?.total ?? 0)
 const openDisputes = computed(() => dashboard.value?.disputes.filter(row => !row.outcome) ?? [])
 const openReports = computed(() => dashboard.value?.reports.filter(row => row.state === 'pending') ?? [])
 const summary = computed(() => {
@@ -104,10 +99,43 @@ const summary = computed(() => {
   ] as const
 })
 
-watch([view, query, district], () => { page.value = 1 })
-watch(results, value => {
-  if (section.value !== 'members') page.value = Math.min(page.value, Math.max(1, Math.ceil(value.length / pageSize)))
-})
+watch([view, query, district, dateSort], () => { page.value = 1 })
+
+function listParams(key: SectionKey, sort: DateOrder, search: string, selected: string) {
+  const params = new URLSearchParams({ sort })
+  if (key === 'members' && selected !== 'all') params.set('district', selected)
+  if (search.trim()) params.set('search', search.trim())
+  return params
+}
+
+async function exportExcel(key: View | 'admins') {
+  exporting.value = true
+  error.value = ''
+  const session = token.value
+  const path = key === 'admins' ? 'admin-auth/export?' + new URLSearchParams({ sort: adminSort.value })
+    : key === 'overview' ? 'admin/overview/export'
+    : `admin/${key}/export?${listParams(key, dateSort.value, query.value, district.value)}`
+  try {
+    const file = await $fetch<Blob>('/api/v1/' + path, {
+      headers: { Authorization: 'Bearer ' + session.trim() },
+      responseType: 'blob',
+    })
+    if (token.value !== session) return
+    const url = URL.createObjectURL(file)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `lifebuoy-${key}.xlsx`
+    link.click()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  } catch (problem) {
+    if (token.value !== session) return
+    const status = (problem as { statusCode?: number }).statusCode
+    if (status === 401 || status === 403) signOut()
+    error.value = status === 401 || status === 403 ? '管理員登入已失效，請重新登入。' : '未能匯出 Excel，請稍後重試。'
+  } finally {
+    exporting.value = false
+  }
+}
 
 async function call<T>(path: string, body?: Record<string, string>, signal?: AbortSignal) {
   return $fetch<T>('/api/v1/' + path, {
@@ -142,37 +170,34 @@ watch([section, recordOpen, record], async ([current, open, member], _previous, 
   }
 })
 
-watch([section, district, query, page, dashboard], async ([current, selected, search, nextPage, data], _previous, onCleanup) => {
-  if (current !== 'members' || !data) {
-    memberPage.value = undefined
-    membersLoading.value = false
-    membersError.value = ''
-    return
-  }
+watch([section, district, query, dateSort, page, dashboard], async ([current, selected, search, sort, nextPage, data], _previous, onCleanup) => {
+  listPage.value = undefined
+  listError.value = ''
+  listLoading.value = Boolean(current && data)
+  if (!current || !data) return
   const request = new AbortController()
   onCleanup(() => request.abort())
-  const params = new URLSearchParams({ page: String(nextPage) })
-  if (selected !== 'all') params.set('district', selected)
-  if (search.trim()) params.set('search', search.trim())
-  membersLoading.value = true
-  membersError.value = ''
+  const params = listParams(current, sort, search, selected)
+  params.set('page', String(nextPage))
   try {
-    const response = await call<AdminMemberPage>(`admin/members?${params}`, undefined, request.signal)
+    const path = `admin/${current}?${params}`
+    const response = current === 'members'
+      ? await call<AdminMemberPage>(path, undefined, request.signal).then(result => ({ ...result, records: result.members }))
+      : await call<AdminListPage>(path, undefined, request.signal)
     if (request.signal.aborted) return
-    memberPage.value = response
+    listPage.value = response
     if (page.value !== response.page) page.value = response.page
   } catch (problem) {
     if (request.signal.aborted) return
-    const response = problem as { statusCode?: number }
-    if (response.statusCode === 401 || response.statusCode === 403) {
+    const status = (problem as { statusCode?: number }).statusCode
+    if (status === 401 || status === 403) {
       signOut()
       error.value = '管理員登入已失效，請重新登入。'
       return
     }
-    memberPage.value = undefined
-    membersError.value = '暫時無法載入成員。'
+    listError.value = '暫時無法載入紀錄。'
   } finally {
-    if (!request.signal.aborted) membersLoading.value = false
+    if (!request.signal.aborted) listLoading.value = false
   }
 }, { flush: 'post' })
 
@@ -260,8 +285,14 @@ async function openAdminManagement() {
   adminMode.value = 'list'
   error.value = ''
   challenge.value = ''
-  try { adminList.value = (await call<{ admins: typeof adminList.value }>('admin-auth/list')).admins }
-  catch (problem) { error.value = authError(problem) }
+  const sort = adminSort.value
+  const session = token.value
+  try {
+    const result = await call<{ admins: typeof adminList.value }>(`admin-auth/list?sort=${sort}`)
+    if (adminOpen.value && adminSort.value === sort && token.value === session) adminList.value = result.admins
+  } catch (problem) {
+    if (adminOpen.value && adminSort.value === sort && token.value === session) error.value = authError(problem)
+  }
 }
 
 async function deleteAdmin(id: string) {
@@ -270,7 +301,7 @@ async function deleteAdmin(id: string) {
   error.value = ''
   try {
     await authPost('delete', { id })
-    adminList.value = (await call<{ admins: typeof adminList.value }>('admin-auth/list')).admins
+    adminList.value = (await call<{ admins: typeof adminList.value }>(`admin-auth/list?sort=${adminSort.value}`)).admins
   } catch (problem) { error.value = authError(problem) } finally { busy.value = false }
 }
 
@@ -390,16 +421,16 @@ function actions(key: SectionKey, row: AdminRow): DropdownMenuItem[] {
       }) })
     }
   }
-  if (key === 'services' && row.state === 'settled') {
+  if (key === 'services' && row.state === 'settled' && row.minutes != null) {
     items.push({ label: '相抵更正', icon: 'i-lucide-rotate-ccw', onSelect: () => prepare({
       label: '相抵更正', subject: displayValue(key, row, 'title'),
-      path: `services/${row.id}/reverse`, body: {}, needsReason: true,
+      path: `services/${row.id}/reverse`, body: { community_id: String(row.community_id) }, needsReason: true,
     }) })
   }
   if (key === 'exchanges' && statusKey(key, row) === 'expired') {
     items.push({ label: '釋出逾期保留', icon: 'i-lucide-unlock', onSelect: () => prepare({
       label: '釋出逾期保留', subject: `${row.offered_title ?? '—'} ⇄ ${row.wanted_title ?? '—'}`,
-      path: `exchanges/${row.id}/expire`, body: {},
+      path: `exchanges/${row.id}/expire`, body: { community_id: String(row.community_id) },
     }) })
   }
   return items
@@ -422,6 +453,8 @@ function signOut() {
   district.value = 'all'
   recordOpen.value = false
   actionOpen.value = false
+  adminOpen.value = false
+  adminList.value = []
   navigate('overview')
 }
 
@@ -503,6 +536,7 @@ useHead({ title: '社區救生圈管理', htmlAttrs: { lang: 'zh-Hant-HK' } })
           </section>
 
           <template v-if="!section">
+            <div class="flex justify-end"><UButton label="匯出 Excel" icon="i-lucide-download" variant="outline" :loading="exporting" @click="exportExcel('overview')" /></div>
             <section aria-label="社區總覽" class="overflow-x-auto rounded-lg border border-default bg-default">
               <div class="grid min-w-[700px] grid-cols-5 divide-x divide-default">
                 <button v-for="card in summary" :key="card.to" type="button"
@@ -539,14 +573,18 @@ useHead({ title: '社區救生圈管理', htmlAttrs: { lang: 'zh-Hant-HK' } })
             <div class="flex flex-wrap items-center justify-between gap-3 border-b border-default px-4 py-3">
               <div class="flex w-full flex-wrap gap-2 sm:w-auto">
                 <USelect v-if="section === 'members'" v-model="district" :items="districtOptions" aria-label="地區" class="w-full sm:w-44" />
-                <UInput v-model="query" icon="i-lucide-search" :maxlength="section === 'members' ? 100 : undefined"
+                <UInput v-model="query" icon="i-lucide-search" :maxlength="100"
                   :placeholder="section === 'members' ? '搜尋名稱或使用者名稱' : '搜尋' + title"
                   :aria-label="'搜尋' + title" class="w-full sm:w-64" />
               </div>
-              <span v-if="section !== 'members' || !membersLoading" class="text-sm tabular-nums text-muted">{{ resultsTotal }} 筆{{ section !== 'members' && dashboard[section].length === 100 ? ' · 已載入上限 100 筆' : '' }}</span>
+              <div class="flex w-full flex-wrap items-center gap-2 sm:w-auto">
+                <USelect v-model="dateSort" :items="dateOptions" aria-label="建立日期排序" />
+                <UButton label="匯出 Excel" icon="i-lucide-download" variant="outline" :loading="exporting" @click="exportExcel(section)" />
+                <span v-if="!listLoading" class="text-sm tabular-nums text-muted">{{ resultsTotal }} 筆</span>
+              </div>
             </div>
-            <UAlert v-if="section === 'members' && membersError" color="error" variant="soft" :title="membersError" />
-            <UTable v-else :key="section" :data="visibleRows" :columns="columns" :loading="section === 'members' && membersLoading"
+            <UAlert v-if="listError" color="error" variant="soft" :title="listError" />
+            <UTable v-else :key="section" :data="visibleRows" :columns="columns" :loading="listLoading"
               :empty="query.trim() ? '找不到符合的紀錄' : section === 'members' ? '此範圍目前沒有成員'
                 : section === 'reports' ? '目前沒有內容舉報' : section === 'disputes' ? '目前沒有交易申訴' : '目前沒有紀錄'"
               :ui="{ td: 'align-top max-w-72 whitespace-normal wrap-break-word' }">
@@ -576,7 +614,11 @@ useHead({ title: '社區救生圈管理', htmlAttrs: { lang: 'zh-Hant-HK' } })
           <UAlert v-if="error" color="error" variant="soft" :title="error" />
           <UAlert v-if="authMessage" color="success" variant="soft" :title="authMessage" />
           <template v-if="adminMode === 'list'">
-            <ul class="divide-y divide-default"><li v-for="admin in adminList" :key="admin.id" class="flex items-center justify-between gap-3 py-3"><span><strong>{{ admin.username }}</strong><span class="block text-sm text-muted">{{ admin.email }}</span></span><UButton label="刪除" color="error" variant="ghost" :disabled="busy" @click="deleteAdmin(admin.id)" /></li></ul>
+            <div class="flex flex-wrap gap-2">
+              <USelect v-model="adminSort" :items="dateOptions" aria-label="管理員建立日期排序" @update:model-value="openAdminManagement" />
+              <UButton label="匯出 Excel" icon="i-lucide-download" variant="outline" :loading="exporting" @click="exportExcel('admins')" />
+            </div>
+            <ul class="divide-y divide-default"><li v-for="admin in adminList" :key="admin.id" class="flex items-center justify-between gap-3 py-3"><span><strong>{{ admin.username }}</strong><span class="block text-sm text-muted">{{ admin.email }}</span><span class="block text-xs text-muted">{{ formatAdminDate(admin.created_at) }}</span></span><UButton label="刪除" color="error" variant="ghost" :disabled="busy" @click="deleteAdmin(admin.id)" /></li></ul>
             <div class="flex flex-wrap gap-2"><UButton label="新增管理員" @click="adminMode = 'register'; authUsername = ''; authEmail = ''; authPassword = ''; authConfirm = ''; error = ''" /><UButton label="更改密碼" color="neutral" variant="outline" @click="adminMode = 'password'; error = ''" /></div>
           </template>
           <form v-else-if="adminMode === 'register'" class="space-y-4" @submit.prevent="challenge ? verifyAdminCode() : requestAdminCode(true)">

@@ -219,6 +219,15 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
   final postSearch = TextEditingController();
   final blockedMembers = ValueNotifier<Map<String, String>>({});
   final timeSearch = TextEditingController();
+  final memberSearch = TextEditingController();
+  final memberResults = <Json>[];
+  String memberDistrict = 'all';
+  int memberPage = 1;
+  bool memberLoading = false;
+  bool memberHasMore = false;
+  bool memberLoadFailed = false;
+  int memberRequest = 0;
+  Timer? memberSearchTimer;
   final exchangeSearch = TextEditingController();
   final random = Random.secure();
   final localAuth = LocalAuthentication();
@@ -262,7 +271,69 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
   _ExchangeTab exchangeTab = _ExchangeTab.browse;
 
   void selectPostFilter(String value) => setState(() => postFilter = value);
-  void selectTimeTab(_TimeTab value) => setState(() => timeTab = value);
+  void selectTimeTab(_TimeTab value) {
+    setState(() => timeTab = value);
+    if (value == _TimeTab.members) resetMemberDirectory();
+  }
+
+  void resetMemberDirectory({bool debounce = false}) {
+    memberSearchTimer?.cancel();
+    final request = ++memberRequest;
+    setState(() {
+      memberResults.clear();
+      memberPage = 1;
+      memberHasMore = false;
+      memberLoadFailed = false;
+      memberLoading = true;
+    });
+    if (debounce) {
+      memberSearchTimer = Timer(
+        const Duration(milliseconds: 300),
+        () => unawaited(fetchMembers(request)),
+      );
+    } else {
+      unawaited(fetchMembers(request));
+    }
+  }
+
+  Future<void> fetchMembers(int request) async {
+    final session = activeToken;
+    if (session == null) return;
+    setState(() {
+      memberLoading = true;
+      memberLoadFailed = false;
+    });
+    final params = Uri(
+      queryParameters: {
+        'page': '$memberPage',
+        if (memberDistrict != 'all') 'district': memberDistrict,
+        if (memberSearch.text.trim().isNotEmpty)
+          'search': memberSearch.text.trim(),
+      },
+    );
+    try {
+      final response = await api('members?${params.query}');
+      if (!mounted || request != memberRequest || session != activeToken) {
+        return;
+      }
+      final members = (response['members'] as List).cast<Json>();
+      setState(() {
+        memberResults.addAll(members);
+        memberHasMore = response['has_more'] == true;
+        memberPage++;
+        memberLoading = false;
+      });
+    } catch (_) {
+      if (!mounted || request != memberRequest || session != activeToken) {
+        return;
+      }
+      setState(() {
+        memberLoadFailed = true;
+        memberLoading = false;
+      });
+    }
+  }
+
   void selectExchangeTab(_ExchangeTab value) => setState(() {
     exchangeTab = value;
     exchangeSearch.clear();
@@ -296,6 +367,8 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
     postSearch.dispose();
     blockedMembers.dispose();
     timeSearch.dispose();
+    memberSearchTimer?.cancel();
+    memberSearch.dispose();
     exchangeSearch.dispose();
     super.dispose();
   }
@@ -446,6 +519,7 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
     final current = await api('home');
     if (activeToken != session) return;
     if (mounted) setState(() => home = current);
+    if (mounted && timeTab == _TimeTab.members) resetMemberDirectory();
   }
 
   Future<void> refreshExchangeInBackground() async {
@@ -618,6 +692,8 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
 
   void clearSession() {
     if (!mounted) return;
+    memberSearchTimer?.cancel();
+    memberRequest++;
     setState(() {
       activeToken = null;
       home = null;
@@ -626,6 +702,14 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
       title.clear();
       area.clear();
       duration.text = '30';
+      timeTab = _TimeTab.services;
+      memberSearch.clear();
+      memberDistrict = 'all';
+      memberResults.clear();
+      memberPage = 1;
+      memberLoading = false;
+      memberHasMore = false;
+      memberLoadFailed = false;
     });
   }
 

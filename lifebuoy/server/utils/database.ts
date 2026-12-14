@@ -114,10 +114,11 @@ export async function transaction<T>(db: Pool, work: (conn: PoolConnection) => P
   }
 }
 
-export function audit(db: Db, actor: Actor, action: string, id: string, reason?: string) {
+export function audit(db: Db, actor: Actor, action: string, id: string, reason?: string, targetCommunity?: string) {
   return db.execute(
-    'INSERT INTO audit_log (community_id, actor_id, action, target_id, reason) VALUES (?,?,?,?,?)',
-    [actor.community_id, actor.id, action, id, reason ?? null],
+    `INSERT INTO audit_log (community_id, actor_id, action, target_id, reason, target_community_id, created_at)
+     VALUES (?,?,?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 8 HOUR)`,
+    [actor.community_id, actor.id, action, id, reason ?? null, targetCommunity ?? null],
   )
 }
 

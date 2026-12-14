@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { PoolConnection } from 'mysql2/promise'
 import { audit, boundedText, fail, rows, uuid, type Actor, type Db } from './database'
 import { hongKongDistrictIds } from './districts'
+import type { AdminRow } from '../../app/utils/admin-display'
 
 const blockedContent = /色情|裸照|裸聊|援交|性交易|強姦|種族歧視|殺了你|打死你|炸死你|出售毒品|販賣毒品|\b(?:porn|rape|kill you|drug deal)\b/iu
 
@@ -95,21 +96,21 @@ export async function reportContent(db: PoolConnection, actor: Actor | null, inp
     [actor.community_id, actor.id]) : []
   if (actor && !member) fail(401, 'invalid_token')
   await db.execute(`INSERT INTO content_reports
-    (id,kind,target_key,target_id,target_community_id,target_name,content,reporter_community_id,reporter_id,reason,chat_sender_key)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE id=id`,
+    (id,kind,target_key,target_id,target_community_id,target_name,content,reporter_community_id,reporter_id,reason,chat_sender_key,created_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 8 HOUR) ON DUPLICATE KEY UPDATE id=id`,
   [randomUUID(), kind, evidence.key, evidence.id, evidence.community, evidence.name, evidence.content, member?.origin ?? 'guest', actor?.id ?? 'guest', reason, senderKey])
   return { ok: true }
 }
 
-export async function reportQueue(db: Db, actor: Actor) {
+export async function reportQueue(db: Db, actor: Actor, preview = true) {
   const districts = listingScope(actor)
-  return rows(db, `SELECT r.id,r.kind,r.target_name,r.content,r.reason,r.state,r.resolution_reason,r.created_at,r.resolved_at,
+  return rows<AdminRow>(db, `SELECT r.id,r.kind,r.target_name,r.content,r.reason,r.state,r.resolution_reason,r.created_at,r.resolved_at,
     c.name AS district,m.name AS reporter_name
     FROM content_reports r
     LEFT JOIN communities c ON c.id=r.target_community_id
     LEFT JOIN members m ON (m.community_id,m.id)=(r.reporter_community_id,r.reporter_id)
     WHERE r.target_community_id IS NULL OR r.target_community_id IN (${districts.map(() => '?').join(',')})
-    ORDER BY (r.state='pending') DESC,r.created_at DESC,r.id LIMIT 100`, districts)
+    ORDER BY (r.state='pending') DESC,r.created_at DESC,r.id${preview ? ' LIMIT 100' : ''}`, districts)
 }
 
 export async function resolveReport(db: PoolConnection, actor: Actor, id: string, input: Input) {

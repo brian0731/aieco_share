@@ -511,6 +511,60 @@ extension _LifebuoyLists on _LifebuoyHomeState {
     ).showSnackBar(const SnackBar(content: Text('已加入我的服務')));
   }
 
+  List<Widget> memberDirectory() => [
+    DropdownButtonFormField<String>(
+      initialValue: memberDistrict,
+      isExpanded: true,
+      menuMaxHeight: 360,
+      decoration: const InputDecoration(
+        labelText: '地區',
+        prefixIcon: Icon(Icons.location_on_outlined),
+        isDense: true,
+      ),
+      items: [
+        const DropdownMenuItem(value: 'all', child: Text('全港 18 區')),
+        for (final entry in _districtNames.entries)
+          DropdownMenuItem(value: entry.key, child: Text(entry.value)),
+      ],
+      onChanged: (value) {
+        if (value == null || value == memberDistrict) return;
+        memberDistrict = value;
+        resetMemberDirectory();
+      },
+    ),
+    const SizedBox(height: 8),
+    LifebuoySearchField(
+      controller: memberSearch,
+      label: '搜尋成員姓名',
+      maxLength: 100,
+      onChanged: () => resetMemberDirectory(debounce: true),
+    ),
+    const SizedBox(height: 8),
+    if (memberResults.isEmpty && !memberLoading && !memberLoadFailed)
+      emptyList(Icons.people_outline, '找不到符合的成員'),
+    for (final member in memberResults)
+      ListTile(
+        leading: const Icon(Icons.person_outline),
+        title: Text(member['name'].toString()),
+        subtitle: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [Text(member['district'].toString()), memberRating(member)],
+        ),
+        trailing: const Icon(Icons.chevron_right),
+        onTap: busy ? null : () => run(() => showReputation(member)),
+      ),
+    if (memberLoading)
+      const Padding(
+        padding: EdgeInsets.all(14),
+        child: Center(child: CircularProgressIndicator()),
+      )
+    else if (memberLoadFailed || memberHasMore)
+      OutlinedButton(
+        onPressed: () => fetchMembers(memberRequest),
+        child: Text(memberLoadFailed ? '未能載入成員，按此重試' : '載入更多成員'),
+      ),
+  ];
+
   Widget timeBank() {
     final signedIn = account != null;
     final theme = Theme.of(context);
@@ -547,9 +601,6 @@ extension _LifebuoyLists on _LifebuoyHomeState {
           (entry) =>
               matchesLifebuoySearch(query, [entry['title'], entryLabel(entry)]),
         )
-        .toList();
-    final members = list('members')
-        .where((member) => matchesLifebuoySearch(query, [member['name']]))
         .toList();
     return listPage('time-bank', [
       LifebuoyIllustration(
@@ -630,17 +681,18 @@ extension _LifebuoyLists on _LifebuoyHomeState {
         ),
         const SizedBox(height: 14),
       ],
-      LifebuoySearchField(
-        controller: timeSearch,
-        label: !signedIn
-            ? '搜尋公開服務'
-            : switch (timeTab) {
-                _TimeTab.services => '搜尋我的服務',
-                _TimeTab.entries => '搜尋收支明細',
-                _TimeTab.members => '搜尋成員',
-              },
-        onChanged: updateSearch,
-      ),
+      if (!signedIn || timeTab != _TimeTab.members)
+        LifebuoySearchField(
+          controller: timeSearch,
+          label: !signedIn
+              ? '搜尋公開服務'
+              : switch (timeTab) {
+                  _TimeTab.services => '搜尋我的服務',
+                  _TimeTab.entries => '搜尋收支明細',
+                  _TimeTab.members => '搜尋成員',
+                },
+          onChanged: updateSearch,
+        ),
       const SizedBox(height: 12),
       if (!signedIn) ...[
         publicBoardStatus(),
@@ -671,18 +723,7 @@ extension _LifebuoyLists on _LifebuoyHomeState {
               ),
             for (final entry in entries) entryCard(entry),
           ],
-          _TimeTab.members => [
-            if (members.isEmpty)
-              emptyList(Icons.people_outline, searching ? '找不到符合的成員' : '暫無成員'),
-            for (final member in members)
-              ListTile(
-                leading: const Icon(Icons.person_outline),
-                title: Text(member['name'].toString()),
-                subtitle: memberRating(member),
-                trailing: const Icon(Icons.chevron_right),
-                onTap: busy ? null : () => run(() => showReputation(member)),
-              ),
-          ],
+          _TimeTab.members => memberDirectory(),
         },
       ],
     ]);

@@ -1,11 +1,13 @@
 import { authenticate, audit, bearerDigest, boundedText, database, fail, jsonInput, lockMembership, memberDistricts, rows, transaction, uuid, type Db } from '../../utils/database'
 import { changeService, matchHelp, publishHelp, updateServiceContact } from '../../utils/time-bank'
 import { changeExchange, proposeExchange, publishItem, updateExchangeContact } from '../../utils/exchange'
-import { changeRating, memberReputations, reputation } from '../../utils/ratings'
+import { changeRating, memberDirectory, memberReputations, reputation } from '../../utils/ratings'
 import { loginMember, loginRateLimit, registerMember } from '../../utils/member-auth'
 import { sendRegistrationCode } from '../../utils/whatsapp-verification'
 import { hongKongDistrictIds } from '../../utils/districts'
-import { adminDashboard, adminDisputeDistrictIds, adminMemberPage, adminMemberPhone } from '../../utils/admin-dashboard'
+import { adminDashboard, adminDisputeDistrictIds, adminMemberPage, adminMemberPhone, adminSectionPage } from '../../utils/admin-dashboard'
+import { adminExcelSheet, downloadAdminExcel, excelSheet } from '../../utils/admin-export'
+import { sections, statusKey, type SectionKey } from '../../../app/utils/admin-display'
 import { changeMemberSettings } from '../../utils/member-settings'
 import { reportContent, resolveReport } from '../../utils/moderation'
 import { checkChatModeration, prepareMemberMessage } from '../../utils/member-chat'
@@ -71,14 +73,42 @@ export default defineEventHandler(async (event) => {
   }
   const actor = await authenticate(event, db)
   const community = actor.community_id
-  if (event.method === 'GET' && resource === 'members' && id && !action) {
-    return reputation(db, actor, boundedText(id, 36, 'invalid_member'))
+  if (event.method === 'GET' && resource === 'members' && !action) {
+    const query = getQuery(event)
+    if (!id) return memberDirectory(db, actor, query)
+    return reputation(db, actor, boundedText(id, 36, 'invalid_member'), query.district)
   }
-  if (event.method === 'GET' && resource === 'admin' && (id === 'members' || (!id && !action))) {
+  if (event.method === 'GET' && resource === 'admin') {
     if (actor.role !== 'admin') fail(403, 'admin_required')
-    if (id === 'members' && action) return adminMemberPhone(db, actor, action, getQuery(event).district)
-    if (id === 'members') return adminMemberPage(db, actor, getQuery(event))
-    return adminDashboard(db, actor)
+    const query = getQuery(event)
+    if (!id && !action) return adminDashboard(db, actor)
+    if (id === 'overview' && action === 'export') {
+      const data = await adminDashboard(db, actor)
+      const summary = excelSheet('總覽', ['項目', '數量或設定'], [
+        ['待處理內容舉報', data.reports.filter(row => row.state === 'pending').length],
+        ['待處理申訴', data.disputes.filter(row => !row.outcome).length],
+        ['進行中服務', data.services.filter(row => row.state === 'agreement' || row.state === 'pending').length],
+        ['保留中交收', data.exchanges.filter(row => statusKey('exchanges', row) === 'reserved').length],
+        ['成員', data.districts.reduce((total, district) => total + district.count, 0)],
+        ['App 顯示已下架項目', data.show_withdrawn_listings ? '開啟' : '關閉'],
+      ])
+      return downloadAdminExcel(event, id, [summary, excelSheet('地區成員', ['地區', '成員數量'], data.districts.map(row => [row.name, row.count]))])
+    }
+    if (id === 'members') {
+      if (action === 'export') {
+        const { members } = await adminMemberPage(db, actor, query, true)
+        return downloadAdminExcel(event, id, [adminExcelSheet(id, members)])
+      }
+      if (action) return adminMemberPhone(db, actor, action, query.district)
+      return adminMemberPage(db, actor, query)
+    }
+    if (Object.hasOwn(sections, id) && (!action || action === 'export')) {
+      const section = id as Exclude<SectionKey, 'members'>
+      const page = await adminSectionPage(db, actor, section, query, action === 'export')
+      if (action === 'export') return downloadAdminExcel(event, id, [adminExcelSheet(section, page.records)])
+      return page
+    }
+    fail(404, 'unknown_route')
   }
   if (event.method === 'GET' && !id && resource === 'home') {
     const { origin, districts } = await memberDistricts(db, actor)
@@ -124,7 +154,7 @@ export default defineEventHandler(async (event) => {
         WHERE community_id=? AND member_id=? AND applied_at IS NOT NULL
         ORDER BY created_at DESC,service_id DESC,entry_order,kind DESC LIMIT 100`,
         [...districts, actor.id, ...districts, actor.id, origin, actor.id]),
-      memberReputations(db, community),
+      memberReputations(db, [community], { limit: 100 }),
       rows(db, `SELECT e.*,e.expires_at<=UTC_TIMESTAMP(6) AS expired,
         o.title AS offered_title,w.title AS wanted_title,own_contact.phone AS my_contact,other_contact.phone AS partner_contact FROM exchanges e
         JOIN items o ON (o.community_id,o.id)=(e.offered_community_id,e.offered_id)
@@ -263,6 +293,12 @@ export default defineEventHandler(async (event) => {
     if (typeof district !== 'string' || !adminDisputeDistrictIds(actor).includes(district)) fail(400, 'invalid_district')
     return transaction(db, conn => changeRating(conn, actor, kind, tradeId, action, input, district))
   }
+  let tradeDistrict: string | undefined
+  if (actor.role === 'admin' && (kind === 'exchange' ? action === 'expire' : action === 'reverse')) {
+    const district = input.community_id ?? community
+    if (typeof district !== 'string' || !adminDisputeDistrictIds(actor).includes(district)) fail(400, 'invalid_district')
+    tradeDistrict = district
+  }
   let tradeActor = actor
   if (actor.role === 'member') {
     // Resolve the historical district before starting the transaction, so the
@@ -288,7 +324,7 @@ export default defineEventHandler(async (event) => {
       return changeRating(conn, tradeActor, kind, tradeId, action, input)
     }
     return kind === 'exchange'
-      ? changeExchange(conn, tradeActor, tradeId, action)
-      : changeService(conn, tradeActor, tradeId, action, input)
+      ? changeExchange(conn, tradeActor, tradeId, action, tradeDistrict)
+      : changeService(conn, tradeActor, tradeId, action, input, tradeDistrict)
   })
 })

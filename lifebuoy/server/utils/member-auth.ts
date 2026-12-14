@@ -84,7 +84,7 @@ export async function registerMember(db: Pool, input: Record<string, unknown>) {
     const phone = await consumeRegistrationCode(conn, input)
     if (!phone) return null
     await conn.execute(
-      'INSERT INTO members (community_id,id,name,balance) VALUES (?,?,?,?)',
+      'INSERT INTO members (community_id,id,name,balance,created_at) VALUES (?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 8 HOUR)',
       [community, id, name, openingMinutes],
     )
     try {

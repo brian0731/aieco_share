@@ -4,6 +4,9 @@ import type { Pool, PoolConnection } from 'mysql2/promise'
 import nodemailer from 'nodemailer'
 import { bearerDigest, database, fail, jsonInput, rows, transaction } from './database'
 import { loginRateLimit, passwordHash, validPassword } from './member-auth'
+import { adminDateOrder } from './admin-dashboard'
+import { downloadAdminExcel, excelSheet } from './admin-export'
+import { adminLocalDate } from '../../app/utils/admin-display'
 
 type Account = { id: string, username: string, email: string, password_salt: Buffer, password_hash: Buffer }
 type Challenge = { purpose: 'register' | 'login', username: string, email: string, password_salt: Buffer, password_hash: Buffer, code_hash: Buffer, attempts: number, valid: number }
@@ -59,9 +62,14 @@ export async function adminAuth(event: H3Event, action: string) {
     const [counts] = await rows<{ count: number }>(db, 'SELECT COUNT(*) AS count FROM admin_accounts')
     return { bootstrapRegistrationAvailable: Number(counts.count) === 0 && Buffer.byteLength(process.env.ADMIN_SETUP_CODE ?? '') >= 24 }
   }
-  if (action === 'list' && event.method === 'GET') {
+  if ((action === 'list' || action === 'export') && event.method === 'GET') {
     await adminSession(event, db)
-    return { admins: await rows(db, 'SELECT id,username,email,created_at FROM admin_accounts ORDER BY created_at') }
+    const order = adminDateOrder(getQuery(event).sort)
+    const admins = await rows<{ id: string, username: string, email: string, created_at: Date }>(db,
+      `SELECT id,username,email,created_at FROM admin_accounts ORDER BY created_at ${order},id`)
+    if (action === 'export') return downloadAdminExcel(event, 'admins', [excelSheet('管理員帳號',
+      ['帳號', '電郵', '建立日期'], admins.map(admin => [admin.username, admin.email, adminLocalDate(admin.created_at)]))])
+    return { admins }
   }
   if (event.method !== 'POST') fail(404, 'unknown_route')
   loginRateLimit(event)
@@ -95,7 +103,8 @@ export async function adminAuth(event: H3Event, action: string) {
       const [target] = await rows<{community_id: string, member_id: string}>(conn, 'SELECT community_id,member_id FROM admin_accounts WHERE id=? FOR UPDATE', [id])
       if (!target) fail(404, 'admin_not_found')
       await conn.execute('DELETE FROM admin_accounts WHERE id=?', [id])
-      await conn.execute('DELETE FROM members WHERE community_id=? AND id=?', [target.community_id,target.member_id])
+      await conn.execute("UPDATE members SET account_state='deleted',token_hash=NULL WHERE community_id=? AND id=?",
+        [target.community_id,target.member_id])
     })
     return { ok: true }
   }
@@ -143,10 +152,11 @@ export async function adminAuth(event: H3Event, action: string) {
         await conn.execute('SELECT id FROM admin_setup_lock WHERE id=1 FOR UPDATE')
         registrationByAdmin = await authorizeRegistration(event, conn, input) === 'admin'
         const accountId = randomUUID(), memberId = randomUUID()
-        await conn.execute("INSERT INTO members (community_id,id,name,role,balance) VALUES ('demo',?,?,'admin',0)", [memberId,challenge.username])
+        await conn.execute(`INSERT INTO members (community_id,id,name,role,balance,created_at)
+          VALUES ('demo',?,?,'admin',0,UTC_TIMESTAMP(6)+INTERVAL 8 HOUR)`, [memberId,challenge.username])
         try {
-          await conn.execute(`INSERT INTO admin_accounts (id,username,email,community_id,member_id,password_salt,password_hash)
-            VALUES (?,?,?,'demo',?,?,?)`, [accountId,challenge.username,challenge.email,memberId,challenge.password_salt,challenge.password_hash])
+          await conn.execute(`INSERT INTO admin_accounts (id,username,email,community_id,member_id,password_salt,password_hash,created_at)
+            VALUES (?,?,?,'demo',?,?,?,UTC_TIMESTAMP(6)+INTERVAL 8 HOUR)`, [accountId,challenge.username,challenge.email,memberId,challenge.password_salt,challenge.password_hash])
         } catch (error) { if ((error as {code?: string}).code === 'ER_DUP_ENTRY') fail(409, 'admin_exists'); throw error }
         account = { id: accountId, username: challenge.username, email: challenge.email, password_salt: challenge.password_salt, password_hash: challenge.password_hash }
       } else {

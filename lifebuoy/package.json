@@ -19,7 +19,8 @@
     "dotenv": "17.2.3",
     "mysql2": "3.24.6",
     "nodemailer": "^10.6.6",
-    "nuxt": "4.6.4"
+    "nuxt": "4.6.4",
+    "write-excel-file": "4.1.1"
   },
   "devDependencies": {
     "@types/nodemailer": "^8.0.2",

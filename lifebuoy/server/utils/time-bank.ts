@@ -116,8 +116,8 @@ export async function matchHelp(db: PoolConnection, actor: Actor, id: string, in
   const [prior] = await rows<{ id: string }>(db, 'SELECT id FROM services WHERE community_id=? AND post_id=? LIMIT 1 FOR UPDATE', [community, id])
   const serviceId = prior ? randomUUID() : id
   await db.execute(
-    `INSERT INTO services (community_id,id,post_id,payer_id,provider_id,minutes,payer_agreed,provider_agreed,updated_at)
-     VALUES (?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6))`,
+    `INSERT INTO services (community_id,id,post_id,payer_id,provider_id,minutes,payer_agreed,provider_agreed,created_at,updated_at)
+     VALUES (?,?,?,?,?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 8 HOUR,UTC_TIMESTAMP(6))`,
     [community, serviceId, id, payer, provider, post.minutes, agreed && actor.id === payer, agreed && actor.id === provider],
   )
   if (!free) await storeServiceLocation(db, actor, serviceId, input.location)
@@ -148,9 +148,8 @@ export async function updateServiceContact(db: PoolConnection, actor: Actor, id:
   return { ok: true }
 }
 
-async function postJournal(db: PoolConnection, actor: Actor, service: Service, kind: 'settlement' | 'reversal', reason?: string) {
+async function postJournal(db: PoolConnection, actor: Actor, service: Service, kind: 'settlement' | 'reversal', reason?: string, community = actor.community_id) {
   if (service.minutes == null) return
-  const community = actor.community_id
   const [debit, credit] = kind === 'settlement'
     ? [service.payer_id, service.provider_id]
     : [service.provider_id, service.payer_id]
@@ -189,8 +188,8 @@ async function postJournal(db: PoolConnection, actor: Actor, service: Service, k
   }
 
   await db.execute(
-    'INSERT INTO time_journals (community_id,service_id,kind,actor_id,reason,opening_credit_repayment,created_at) VALUES (?,?,?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 8 HOUR)',
-    [community, service.id, kind, actor.id, reason ?? null, repayment],
+    'INSERT INTO time_journals (community_id,service_id,kind,actor_community_id,actor_id,reason,opening_credit_repayment,created_at) VALUES (?,?,?,?,?,?,?,UTC_TIMESTAMP(6)+INTERVAL 8 HOUR)',
+    [community, service.id, kind, actor.community_id, actor.id, reason ?? null, repayment],
   )
   for (const [owner, delta] of [[debit, -service.minutes], [credit, service.minutes]] as const) {
     await db.execute(
@@ -206,9 +205,9 @@ async function postJournal(db: PoolConnection, actor: Actor, service: Service, k
   }
 }
 
-export async function changeService(db: PoolConnection, actor: Actor, id: string, action: string, input: Input) {
-  const service = await lockService(db, actor, id)
-  const community = actor.community_id
+export async function changeService(db: PoolConnection, actor: Actor, id: string, action: string, input: Input, community = actor.community_id) {
+  const tradeActor = { ...actor, community_id: community }
+  const service = await lockService(db, tradeActor, id)
   const payer = service.payer_id === actor.id
   if (action === 'reverse') {
     if (actor.role !== 'admin') fail(403, 'admin_required')
@@ -221,10 +220,10 @@ export async function changeService(db: PoolConnection, actor: Actor, id: string
       return service
     }
     if (service.state !== 'settled') fail(409, 'service_not_settled')
-    await postJournal(db, actor, service, 'reversal', reason)
+    await postJournal(db, actor, service, 'reversal', reason, community)
     await db.execute("UPDATE services SET state='reversed',updated_at=UTC_TIMESTAMP(6) WHERE community_id=? AND id=?", [community, id])
-    await audit(db, actor, 'reverse_service', id, reason)
-    return lockService(db, actor, id)
+    await audit(db, actor, 'reverse_service', id, reason, community)
+    return lockService(db, tradeActor, id)
   }
   if (!payer && service.provider_id !== actor.id) fail(403, 'participant_required')
   if (action === 'cancel') {

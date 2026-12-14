@@ -407,11 +407,11 @@ test('Nitro and InnoDB time bank', { timeout: 60_000 }, async t => {
       }
       submissions.push(id)
     }
-    const ratedMember = { id: 'payer', name: 'payer', count: 3, score: 4, completed_count: 6 }
+    const ratedMember = { id: 'payer', name: 'payer', community_id: community, district: '驗收社區', count: 3, score: 4, completed_count: 6 }
     assert.deepEqual(await request('payer', 'members/payer'), ratedMember)
     assert.deepEqual((await request('payer', 'home')).members.find(row => row.id === 'payer'), ratedMember)
     assert.deepEqual((await request('outsider', 'home')).members,
-      [{ id: 'outsider', name: 'outsider', count: 0, score: null, completed_count: 0 }])
+      [{ id: 'outsider', name: 'outsider', community_id: other, district: '驗收社區', count: 0, score: null, completed_count: 0 }])
     await request('outsider', 'members/payer', null, 404)
     await request('payer', `services/${submissions[0]}/dispute`, { reason: '驗收申訴' })
     assert.equal((await request('payer', 'members/payer')).score, 3.5)
@@ -595,7 +595,7 @@ test('Nitro and InnoDB time bank', { timeout: 60_000 }, async t => {
     const username = east.members[0].username
     const byUsername = await request('admin', 'admin/members?search=' + encodeURIComponent(username.toUpperCase()))
     assert.deepEqual(byUsername.members.map(member => member.username), [username])
-    assert.deepEqual(Object.keys(byUsername.members[0]).sort(), ['balance', 'community_id', 'district', 'id', 'name', 'role', 'username'])
+    assert.deepEqual(Object.keys(byUsername.members[0]).sort(), ['balance', 'community_id', 'created_at', 'district', 'id', 'name', 'role', 'username'])
     const member = byUsername.members[0]
     const memberPath = `admin/members/${member.id}?district=${member.community_id}`
     const [[credential]] = await db.execute('SELECT verified_phone FROM member_credentials WHERE username=?', [username])

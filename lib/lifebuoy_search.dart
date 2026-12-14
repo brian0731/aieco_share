@@ -12,22 +12,26 @@ class LifebuoySearchField extends StatelessWidget {
     required this.controller,
     required this.label,
     required this.onChanged,
+    this.maxLength,
     super.key,
   });
 
   final TextEditingController controller;
   final String label;
   final VoidCallback onChanged;
+  final int? maxLength;
 
   @override
   Widget build(BuildContext context) => TextField(
     controller: controller,
+    maxLength: maxLength,
     textInputAction: TextInputAction.search,
     onChanged: (_) => onChanged(),
     decoration: InputDecoration(
       labelText: label,
       prefixIcon: const Icon(Icons.search),
       isDense: true,
+      counterText: maxLength == null ? null : '',
       suffixIcon: ValueListenableBuilder<TextEditingValue>(
         valueListenable: controller,
         builder: (context, value, _) => value.text.isEmpty
