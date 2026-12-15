@@ -1,6 +1,6 @@
 import { createHmac, randomInt, randomUUID, timingSafeEqual } from 'node:crypto'
 import type { Pool, PoolConnection } from 'mysql2/promise'
-import { fail, rows, transaction } from './database'
+import { fail, lockMembership, rows, transaction, type Actor } from './database'
 
 const template = 'HXa26e0d4152536f7413e3078ede510f41'
 const resendSeconds = 120
@@ -27,18 +27,34 @@ function digest(secret: string, value: string) {
   return createHmac('sha256', secret).update(value).digest()
 }
 
-export async function sendRegistrationCode(db: Pool, input: Record<string, unknown>) {
+async function memberPhoneStatus(conn: PoolConnection, actor: Actor) {
+  const member = await lockMembership(conn, actor)
+  if (member.role !== 'member') fail(403, 'member_account_required')
+  const [credential] = await rows<{ verified_phone: string | null }>(conn,
+    'SELECT verified_phone FROM member_credentials WHERE community_id=? AND member_id=? FOR UPDATE',
+    [member.community_id, member.id])
+  if (!credential) fail(403, 'member_account_required')
+  return {
+    verified: credential.verified_phone !== null,
+    scope: `member:${member.origin_community_id ?? member.community_id}:${member.id}:`,
+  }
+}
+
+export async function sendRegistrationCode(db: Pool, input: Record<string, unknown>, actor?: Actor) {
   const { account, token, from, secret } = config()
   const phone = phoneNumber(input.phone)
   const key = digest(secret, 'phone:' + phone)
   const challenge = randomUUID()
   const code = String(randomInt(1_000_000)).padStart(6, '0')
   const limits = await transaction(db, async conn => {
+    const member = actor ? await memberPhoneStatus(conn, actor) : undefined
+    if (member?.verified) return null
+    const codeHash = digest(secret, (member?.scope ?? '') + challenge + ':' + code)
     await conn.execute(`INSERT INTO registration_verifications
       (phone_hash,challenge_id,code_hash,expires_at,last_sent_at,window_started_at,send_count,attempts,consumed)
       VALUES (?,?,?,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6)-INTERVAL 1 HOUR,UTC_TIMESTAMP(6)-INTERVAL 1 HOUR,0,0,FALSE)
-      ON DUPLICATE KEY UPDATE phone_hash=phone_hash`, [key, challenge, digest(secret, challenge + ':' + code)])
-    // Registration locks the same verification row before binding a phone.
+      ON DUPLICATE KEY UPDATE phone_hash=phone_hash`, [key, challenge, codeHash])
+    // Both verification flows lock this row before binding a phone.
     const [registered] = await rows<{ present: number }>(conn,
       'SELECT 1 AS present FROM member_credentials WHERE verified_phone=? LIMIT 1', [phone])
     if (registered) fail(409, 'verified_phone_taken')
@@ -59,7 +75,7 @@ export async function sendRegistrationCode(db: Pool, input: Record<string, unkno
       send_count=IF(window_started_at>UTC_TIMESTAMP(6)-INTERVAL 1 HOUR,send_count+1,1),
       window_started_at=IF(window_started_at>UTC_TIMESTAMP(6)-INTERVAL 1 HOUR,window_started_at,UTC_TIMESTAMP(6)),
       last_sent_at=UTC_TIMESTAMP(6),attempts=0,consumed=FALSE WHERE phone_hash=?`,
-      [challenge, digest(secret, challenge + ':' + code), key])
+      [challenge, codeHash, key])
     const sendsRemaining = maxSends - sent - 1
     return {
       challenge_id: challenge,
@@ -69,6 +85,7 @@ export async function sendRegistrationCode(db: Pool, input: Record<string, unkno
       sends_remaining: sendsRemaining,
     }
   })
+  if (!limits) return { whatsapp_verified: true }
   const body = new URLSearchParams({ From: 'whatsapp:' + from, To: 'whatsapp:' + phone,
     ContentSid: template, ContentVariables: JSON.stringify({ 1: code }) })
   let response: Response
@@ -82,7 +99,7 @@ export async function sendRegistrationCode(db: Pool, input: Record<string, unkno
   return limits
 }
 
-export async function consumeRegistrationCode(conn: PoolConnection, input: Record<string, unknown>) {
+export async function consumeRegistrationCode(conn: PoolConnection, input: Record<string, unknown>, scope = '') {
   const { secret } = config()
   const phone = phoneNumber(input.phone)
   if (typeof input.challenge_id !== 'string' || !/^[a-f0-9-]{36}$/.test(input.challenge_id) ||
@@ -92,11 +109,30 @@ export async function consumeRegistrationCode(conn: PoolConnection, input: Recor
     `SELECT challenge_id,code_hash,expires_at>UTC_TIMESTAMP(6) AS valid,attempts,consumed
      FROM registration_verifications WHERE phone_hash=? FOR UPDATE`, [key])
   if (!entry || entry.challenge_id !== input.challenge_id || !entry.valid || entry.consumed || entry.attempts >= 5) return null
-  const actual = digest(secret, entry.challenge_id + ':' + input.verification_code)
+  const actual = digest(secret, scope + entry.challenge_id + ':' + input.verification_code)
   if (!timingSafeEqual(entry.code_hash, actual)) {
     await conn.execute('UPDATE registration_verifications SET attempts=attempts+1 WHERE phone_hash=?', [key])
     return null
   }
   await conn.execute('UPDATE registration_verifications SET consumed=TRUE WHERE phone_hash=?', [key])
   return phone
+}
+
+export async function verifyMemberPhone(db: Pool, actor: Actor, input: Record<string, unknown>) {
+  const verified = await transaction(db, async conn => {
+    const member = await memberPhoneStatus(conn, actor)
+    if (member.verified) return true
+    const phone = await consumeRegistrationCode(conn, input, member.scope)
+    if (!phone) return false
+    try {
+      await conn.execute('UPDATE member_credentials SET verified_phone=? WHERE community_id=? AND member_id=?',
+        [phone, actor.community_id, actor.id])
+    } catch (error) {
+      if ((error as { code?: string }).code === 'ER_DUP_ENTRY') fail(409, 'verified_phone_taken')
+      throw error
+    }
+    return true
+  })
+  if (!verified) fail(400, 'invalid_verification_code')
+  return { whatsapp_verified: true }
 }

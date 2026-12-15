@@ -231,6 +231,12 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
   final exchangeSearch = TextEditingController();
   final random = Random.secure();
   final localAuth = LocalAuthentication();
+  final sessionStorage = const FlutterSecureStorage(
+    aOptions: AndroidOptions(storageNamespace: 'lifebuoy_login'),
+    iOptions: IOSOptions(
+      accessibility: KeychainAccessibility.unlocked_this_device,
+    ),
+  );
   final biometricStorage = const FlutterSecureStorage(
     aOptions: AndroidOptions.biometric(
       enforceBiometrics: true,
@@ -248,6 +254,11 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
   static final biometricKey =
       'lifebuoy.session.${Uri.encodeComponent(endpoint)}';
   static final biometricPreference = '$biometricKey.enabled';
+  static final rememberedSessionKey = '$biometricKey.remembered';
+  bool get remembersSessions =>
+      !kIsWeb &&
+      (defaultTargetPlatform == TargetPlatform.android ||
+          defaultTargetPlatform == TargetPlatform.iOS);
   bool get biometricPlatform =>
       !kIsWeb && (Platform.isAndroid || Platform.isIOS);
   bool biometricSaved = false;
@@ -350,8 +361,7 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
   @override
   void initState() {
     super.initState();
-    if (biometricPlatform) unawaited(checkBiometricSession());
-    unawaited(loadPublicBoard());
+    unawaited(run(restoreSession));
     unawaited(restoreBlockedMembers());
     exchangeRefreshTimer = Timer.periodic(const Duration(seconds: 10), (_) {
       unawaited(refreshExchangeInBackground());
@@ -390,6 +400,7 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
   }
 
   Future<Json> api(String path, [Json? data]) async {
+    final session = activeToken;
     final base = Uri.tryParse(endpoint);
     if (base == null ||
         !base.hasAuthority ||
@@ -402,7 +413,7 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
       final url = base.resolve('/api/v1/$path');
       final request = await client.openUrl(data == null ? 'GET' : 'POST', url);
       request.followRedirects = false;
-      if (activeToken case final String session) {
+      if (session != null) {
         request.headers.set(HttpHeaders.authorizationHeader, 'Bearer $session');
       }
       if (data != null) {
@@ -440,9 +451,11 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
             result['statusMessage'] == 'content_blocked') {
           throw const _BlockedContentException();
         }
-        if (response.statusCode == 401 && activeToken != null) {
-          if (biometricSaved) await discardInvalidBiometricSession();
-          clearSession();
+        if (response.statusCode == 401 &&
+            const {'invalid_token', 'token_required'}.contains(result['statusMessage']) &&
+            session != null &&
+            session == activeToken) {
+          await endLocalSession();
           if (mounted) unawaited(loadPublicBoard());
         }
         throw FormatException(switch (result['statusMessage']) {
@@ -453,6 +466,7 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
           'partner_confirmation_location_stale' || 'partner_confirmation_location_required' =>
             '對方尚未儲存定位，請對方在服務紀錄補交定位。',
           'confirmation_locations_too_close' => '雙方定位距離在 10 米內，這筆服務不能轉帳。',
+          'confirmation_distance_uncertain' => '定位誤差太大，未能確認雙方相距超過 10 米。請雙方更新定位後再試。',
           'invalid_verification_phone' => '請輸入有效 WhatsApp 電話號碼。香港號碼可輸入 8 位數字。',
           'invalid_verification_code' => '驗證碼無效、已過期或嘗試次數過多，請重新取得驗證碼。',
           'verification_rate_limited' => '請稍後再取得驗證碼。',
@@ -516,10 +530,12 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
     homeRevision++;
     if (activeToken == null) return loadPublicBoard();
     final session = activeToken;
+    final restoringAccount = account == null;
     final current = await api('home');
-    if (activeToken != session) return;
-    if (mounted) setState(() => home = current);
-    if (mounted && timeTab == _TimeTab.members) resetMemberDirectory();
+    if (!mounted || activeToken != session) return;
+    setState(() => home = current);
+    if (timeTab == _TimeTab.members) resetMemberDirectory();
+    if (restoringAccount) await restoreDraft();
   }
 
   Future<void> refreshExchangeInBackground() async {
@@ -588,6 +604,8 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
   }
 
   Future<void> signin() async {
+    if (busy) return;
+    if (activeToken != null) return run(refresh);
     final session = await Navigator.of(context).push<String>(
       MaterialPageRoute(
         builder: (_) => _AccountPage(
@@ -597,16 +615,44 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
       ),
     );
     if (session == null || !mounted) return;
-    await run(() => openSession(session));
+    await run(() async {
+      activeToken = session;
+      await rememberSession(session);
+      await refresh();
+    });
   }
 
-  Future<void> checkBiometricSession() async {
+  Future<void> restoreSession() async {
+    String? session;
     try {
-      final prefs = await SharedPreferences.getInstance();
-      final saved = prefs.getBool(biometricPreference) ?? false;
-      if (mounted) setState(() => biometricSaved = saved);
+      if (remembersSessions) {
+        final prefs = await SharedPreferences.getInstance();
+        final locked = prefs.getBool(biometricPreference) ?? false;
+        if (!mounted) return;
+        setState(() => biometricSaved = locked);
+        if (!locked) {
+          session = await sessionStorage.read(key: rememberedSessionKey);
+        }
+      }
     } on PlatformException {
       // Password login stays available if secure storage is unavailable.
+    }
+    if (!mounted) return;
+    if (session == null) {
+      unawaited(loadPublicBoard());
+      return;
+    }
+    setState(() => boardLoading = false);
+    activeToken = session;
+    await refresh();
+  }
+
+  Future<void> rememberSession(String session) async {
+    if (!remembersSessions || biometricSaved) return;
+    try {
+      await sessionStorage.write(key: rememberedSessionKey, value: session);
+    } on PlatformException {
+      if (mounted) setState(() => error = '未能在這部裝置保留登入');
     }
   }
 
@@ -638,6 +684,7 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setBool(biometricPreference, true);
       if (mounted) setState(() => biometricSaved = true);
+      await sessionStorage.delete(key: rememberedSessionKey);
     } on PlatformException {
       throw const FormatException('未能啟用生物認證，請檢查手機設定後重試');
     } on LocalAuthException {
@@ -658,19 +705,15 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
 
   Future<Json> passwordAuth(String path, [Json? data]) async {
     final result = await api(path, data);
-    if (biometricSaved) await discardInvalidBiometricSession();
+    if (result['token'] is String && biometricSaved) {
+      await discardInvalidBiometricSession();
+    }
     return result;
   }
 
-  Future<void> openSession(String session) async {
-    activeToken = session;
-    try {
-      await refresh();
-    } catch (_) {
-      activeToken = null;
-      rethrow;
-    }
-    await restoreDraft();
+  Future<void> disableBiometricSession() async {
+    await forgetBiometricSession();
+    if (activeToken case final String session) await rememberSession(session);
   }
 
   Future<void> restoreDraft() async {
@@ -717,12 +760,24 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
     try {
       await api('auth/logout', {});
     } finally {
-      clearSession();
       try {
-        if (biometricSaved) await forgetBiometricSession();
+        await endLocalSession();
       } finally {
         await loadPublicBoard();
       }
+    }
+  }
+
+  Future<void> endLocalSession() async {
+    clearSession();
+    try {
+      if (remembersSessions) {
+        await sessionStorage.delete(key: rememberedSessionKey);
+      }
+    } on PlatformException {
+      if (mounted) setState(() => error = '未能清除這部裝置的登入憑證');
+    } finally {
+      if (biometricSaved) await discardInvalidBiometricSession();
     }
   }
 
@@ -731,7 +786,17 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
     if (member == null) return;
     final result = await Navigator.of(context).push<String>(
       MaterialPageRoute(
-        builder: (_) => _UserSettingsPage(account: member, api: api),
+        builder: (_) => _UserSettingsPage(
+          account: member,
+          api: api,
+          onWhatsAppVerified: () {
+            final current = account;
+            if (mounted && current != null && current['id'] == member['id']) {
+              setState(() => current['whatsapp_verified'] = true);
+              unawaited(run(refresh));
+            }
+          },
+        ),
       ),
     );
     if (!mounted || result == null) return;
@@ -758,7 +823,7 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
       timeSearch.clear();
       exchangeSearch.clear();
     }
-    clearSession();
+    await endLocalSession();
     if (result == 'delete') {
       try {
         await chatHistory.eraseMember(member['id'] as String);
@@ -770,7 +835,6 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
         }
       }
     }
-    if (biometricSaved) await discardInvalidBiometricSession();
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(content: Text(result == 'delete' ? '帳戶已刪除' : '密碼已更新，請重新登入')),
@@ -866,7 +930,7 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
             onPressed: busy ? null : () => run(refresh),
             icon: const Icon(Icons.refresh),
           ),
-        if (account == null)
+        if (activeToken == null)
           IconButton(
             tooltip: '登入或註冊',
             onPressed: busy ? null : signin,
@@ -878,8 +942,9 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
             icon: const Icon(Icons.manage_accounts_outlined),
             enabled: !busy,
             itemBuilder: (_) => [
-              const PopupMenuItem(value: 'settings', child: Text('用戶設定')),
-              if (biometricPlatform)
+              if (account != null)
+                const PopupMenuItem(value: 'settings', child: Text('用戶設定')),
+              if (account != null && biometricPlatform)
                 PopupMenuItem(
                   value: biometricSaved ? 'disable' : 'enable',
                   child: Text(biometricSaved ? '停用指紋／生物認證登入' : '啟用指紋／生物認證登入'),
@@ -892,7 +957,7 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
                 ? openUserSettings()
                 : run(switch (action) {
                     'enable' => enableBiometricSession,
-                    'disable' => forgetBiometricSession,
+                    'disable' => disableBiometricSession,
                     'lock' => () async {
                       clearSession();
                       await loadPublicBoard();

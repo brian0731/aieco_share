@@ -287,6 +287,7 @@ model service_confirmation_locations {
   member_id    String   @db.VarChar(36)
   latitude     Float    @db.Double
   longitude    Float    @db.Double
+  accuracy     Float?   @db.Double
   service      services @relation(fields: [community_id, service_id], references: [community_id, id], onDelete: Cascade, onUpdate: NoAction, map: "service_confirmation_locations_service_fk")
 
   @@id([community_id, service_id, member_id])

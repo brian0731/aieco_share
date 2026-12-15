@@ -27,8 +27,9 @@ export type Service = {
 }
 type Input = Record<string, unknown>
 type Coordinates = { latitude: number; longitude: number }
+type SavedLocation = Coordinates & { member_id: string; accuracy: number | null }
 
-function confirmationCoordinates(input: unknown): Coordinates {
+function confirmationCoordinates(input: unknown): Coordinates & { accuracy: number } {
   if (!input || typeof input !== 'object') fail(400, 'confirmation_location_required')
   const { latitude, longitude, accuracy, captured_at } = input as Record<string, unknown>
   if (typeof latitude !== 'number' || !Number.isFinite(latitude) || Math.abs(latitude) > 90 ||
@@ -39,7 +40,7 @@ function confirmationCoordinates(input: unknown): Coordinates {
   if (typeof captured_at !== 'number' || !Number.isFinite(captured_at) || Math.abs(Date.now() - captured_at) > 60_000) {
     fail(400, 'confirmation_location_stale')
   }
-  return { latitude, longitude }
+  return { latitude, longitude, accuracy }
 }
 
 export function confirmationDistance(a: Coordinates, b: Coordinates) {
@@ -50,16 +51,18 @@ export function confirmationDistance(a: Coordinates, b: Coordinates) {
   return 2 * 6_371_000 * Math.asin(Math.sqrt(Math.min(1, haversine)))
 }
 
-async function storeServiceLocation(db: PoolConnection, actor: Actor, id: string, location: unknown) {
+async function storeServiceLocation(db: PoolConnection, actor: Actor, id: string, location: unknown, replace = false) {
   const key = [actor.community_id, id, actor.id]
   if (location === undefined) return
-  const [saved] = await rows(db,
-    'SELECT 1 FROM service_confirmation_locations WHERE community_id=? AND service_id=? AND member_id=? FOR UPDATE', key)
-  if (saved) return
-  const { latitude, longitude } = confirmationCoordinates(location)
+  const [saved] = await rows<{ accuracy: number | null }>(db,
+    'SELECT accuracy FROM service_confirmation_locations WHERE community_id=? AND service_id=? AND member_id=? FOR UPDATE', key)
+  if (!replace && saved?.accuracy != null) return
+  const { latitude, longitude, accuracy } = confirmationCoordinates(location)
   await db.execute(
-    'INSERT INTO service_confirmation_locations (community_id,service_id,member_id,latitude,longitude) VALUES (?,?,?,?,?)',
-    [...key, latitude, longitude],
+    `INSERT INTO service_confirmation_locations (community_id,service_id,member_id,latitude,longitude,accuracy)
+     VALUES (?,?,?,?,?,?)
+     ON DUPLICATE KEY UPDATE latitude=VALUES(latitude),longitude=VALUES(longitude),accuracy=VALUES(accuracy)`,
+    [...key, latitude, longitude, accuracy],
   )
 }
 
@@ -240,7 +243,11 @@ export async function changeService(db: PoolConnection, actor: Actor, id: string
   if (action === 'location') {
     if (service.minutes == null || !['agreement', 'pending'].includes(service.state)) fail(409, 'not_awaiting_confirmation')
     if (input.location === undefined) fail(400, 'confirmation_location_required')
-    await storeServiceLocation(db, actor, id, input.location)
+    await storeServiceLocation(db, actor, id, input.location, true)
+    const field = payer ? 'payer_confirmed' : 'provider_confirmed'
+    if (service[field]) {
+      await db.execute(`UPDATE services SET ${field}=0 WHERE community_id=? AND id=?`, [community, id])
+    }
     return { ok: true }
   }
   if (action === 'agree') {
@@ -262,16 +269,16 @@ export async function changeService(db: PoolConnection, actor: Actor, id: string
     const partnerConfirmed = payer ? service.provider_confirmed : service.payer_confirmed
     if (service.minutes != null) {
       await storeServiceLocation(db, actor, id, input.location)
-      const locations = await rows<Coordinates & { member_id: string }>(db,
-        'SELECT member_id,latitude,longitude FROM service_confirmation_locations WHERE community_id=? AND service_id=? FOR UPDATE',
+      const locations = await rows<SavedLocation>(db,
+        'SELECT member_id,latitude,longitude,accuracy FROM service_confirmation_locations WHERE community_id=? AND service_id=? FOR UPDATE',
         [community, id])
       const location = locations.find(row => row.member_id === actor.id)
-      if (!location) fail(400, 'confirmation_location_required')
-      if (partnerConfirmed) {
-        const partner = locations.find(row => row.member_id === (payer ? service.provider_id : service.payer_id))
-        if (!partner) fail(409, 'partner_confirmation_location_required')
-        if (confirmationDistance(location, partner) <= 10) fail(409, 'confirmation_locations_too_close')
-      }
+      if (location?.accuracy == null) fail(400, 'confirmation_location_required')
+      const partner = locations.find(row => row.member_id === (payer ? service.provider_id : service.payer_id))
+      if (partner?.accuracy == null) fail(409, 'partner_confirmation_location_required')
+      const distance = confirmationDistance(location, partner)
+      if (distance <= 10) fail(409, 'confirmation_locations_too_close')
+      if (distance - location.accuracy - partner.accuracy <= 10) fail(409, 'confirmation_distance_uncertain')
     }
     await db.execute(`UPDATE services SET ${field}=1 WHERE community_id=? AND id=?`, [community, id])
     if (partnerConfirmed) {

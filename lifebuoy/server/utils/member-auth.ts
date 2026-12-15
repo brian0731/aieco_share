@@ -65,7 +65,7 @@ async function issueSession(db: Db, community: string, member: string) {
     [community, member],
   )
   await db.execute(
-    'INSERT INTO member_sessions VALUES (?,?,?,UTC_TIMESTAMP(6)+INTERVAL 7 DAY)',
+    'INSERT INTO member_sessions VALUES (?,?,?,UTC_TIMESTAMP(6)+INTERVAL 30 DAY)',
     [digest, community, member],
   )
   return { token }

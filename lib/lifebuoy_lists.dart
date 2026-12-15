@@ -803,7 +803,9 @@ extension _LifebuoyLists on _LifebuoyHomeState {
   Future<void> submitServiceAction(Json service, String action, {required bool free}) async {
     final data = <String, dynamic>{'minutes': service['minutes']};
     final saved = service['my_location_saved'] == true || service['my_location_saved'] == 1;
-    if (!free && !saved) data['location'] = await timeBankLocation();
+    if (!free && (!saved || action == 'location')) {
+      data['location'] = await timeBankLocation();
+    }
     if (!mounted) return;
     await mutate('services/${service['id']}/$action', data);
   }
@@ -862,7 +864,7 @@ extension _LifebuoyLists on _LifebuoyHomeState {
           if (state == 'pending' && free)
             const Text('雙方確認後完成服務，不會增減時間'),
           if (pending && !free)
-            Text(locationSaved ? '已儲存你的定位。雙方確認完成後，系統會比對距離。' : '此配對尚未儲存你的定位，請先補交。'),
+            Text(locationSaved ? '已儲存你的定位。確認完成時會比對雙方距離。' : '請先補交定位，供確認完成時比對距離。'),
           if (pending) ...[
             const SizedBox(height: 8),
             Text(
@@ -904,6 +906,16 @@ extension _LifebuoyLists on _LifebuoyHomeState {
                   ),
                 if (pending) ...[
                   const SizedBox(height: 8),
+                  if (!free && locationSaved)
+                    OutlinedButton.icon(
+                      onPressed: busy
+                          ? null
+                          : () => run(() => submitServiceAction(
+                                service, 'location', free: false,
+                              )),
+                      icon: const Icon(Icons.my_location, size: 18),
+                      label: const Text('更新定位'),
+                    ),
                   contactActions(service, resource: 'services'),
                 ],
                 tradeActions('services', service),
@@ -952,6 +964,10 @@ extension _LifebuoyLists on _LifebuoyHomeState {
     String resource = 'services',
   }) async {
     final form = GlobalKey<FormState>();
+    final initialPhone =
+        service['my_contact'] as String? ??
+        account?['verified_whatsapp_phone'] as String? ??
+        '';
     var phone = '';
     final value = await showDialog<String>(
       context: context,
@@ -971,7 +987,7 @@ extension _LifebuoyLists on _LifebuoyHomeState {
               ),
               const SizedBox(height: 20),
               TextFormField(
-                initialValue: service['my_contact'] as String? ?? '',
+                initialValue: initialPhone,
                 keyboardType: TextInputType.phone,
                 decoration: const InputDecoration(
                   labelText: '電話號碼',

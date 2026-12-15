@@ -8,22 +8,7 @@ class _WhatsAppResendLimit extends FormatException {
   final int remaining;
 }
 
-class _AccountPage extends StatefulWidget {
-  const _AccountPage({required this.api, this.biometricLogin});
-
-  final Future<Json> Function(String path, [Json? data]) api;
-  final Future<String?> Function()? biometricLogin;
-
-  @override
-  State<_AccountPage> createState() => _AccountPageState();
-}
-
-class _AccountPageState extends State<_AccountPage> {
-  final form = GlobalKey<FormState>();
-  final username = TextEditingController();
-  final password = TextEditingController();
-  final confirmation = TextEditingController();
-  final name = TextEditingController();
+mixin _WhatsAppVerification<T extends StatefulWidget> on State<T> {
   final phone = TextEditingController();
   final verificationCode = TextEditingController();
   String? challengeId;
@@ -32,21 +17,14 @@ class _AccountPageState extends State<_AccountPage> {
   String? resendPhone;
   DateTime? resendAt;
   bool reachedSendLimit = false;
-  bool registering = false;
-  bool obscurePassword = true;
-  bool busy = false;
-  bool acceptedTerms = true;
-  String? districtId;
-  String? error;
   String? sendError;
+  bool busy = false;
+
+  Future<Json> requestWhatsAppCode(String number);
 
   @override
   void dispose() {
     resendTimer?.cancel();
-    username.dispose();
-    password.dispose();
-    confirmation.dispose();
-    name.dispose();
     phone.dispose();
     verificationCode.dispose();
     super.dispose();
@@ -74,7 +52,7 @@ class _AccountPageState extends State<_AccountPage> {
     resendAt = deadline;
     resendTimer = Timer.periodic(const Duration(seconds: 1), (timer) {
       if (!DateTime.now().isBefore(deadline)) timer.cancel();
-      if (mounted && registering) setState(() {});
+      if (mounted) setState(() {});
     });
   }
 
@@ -87,23 +65,25 @@ class _AccountPageState extends State<_AccountPage> {
     }
     setState(() {
       busy = true;
-      error = null;
       sendError = null;
     });
     try {
-      final result = await widget.api('auth/whatsapp-code', {'phone': value});
-      if (mounted) {
-        setState(() {
-          challengeId = result['challenge_id'] as String;
-          codePhone = value;
-          verificationCode.clear();
-          startResendTimer(
-            value,
-            result['retry_after_seconds'] as int? ?? 120,
-            result['sends_remaining'] as int?,
-          );
-        });
+      final result = await requestWhatsAppCode(value);
+      if (!mounted) return;
+      if (result['whatsapp_verified'] == true) {
+        Navigator.pop(context, true);
+        return;
       }
+      setState(() {
+        challengeId = result['challenge_id'] as String;
+        codePhone = value;
+        verificationCode.clear();
+        startResendTimer(
+          value,
+          result['retry_after_seconds'] as int? ?? 120,
+          result['sends_remaining'] as int?,
+        );
+      });
     } catch (problem) {
       if (mounted) {
         setState(() {
@@ -119,6 +99,107 @@ class _AccountPageState extends State<_AccountPage> {
       if (mounted) setState(() => busy = false);
     }
   }
+
+  List<Widget> whatsAppFields() {
+    final wait = resendWait;
+    final countdown = '${wait ~/ 60}:${(wait % 60).toString().padLeft(2, '0')}';
+    return [
+      TextFormField(
+        controller: phone,
+        enabled: !busy,
+        keyboardType: TextInputType.phone,
+        decoration: const InputDecoration(
+          labelText: 'WhatsApp 電話號碼',
+          hintText: '香港號碼或 +國際區號',
+        ),
+        onChanged: (_) {
+          setState(() {
+            sendError = null;
+            if (codePhone != normalizedPhone()) {
+              challengeId = null;
+              verificationCode.clear();
+            }
+          });
+        },
+        validator: (value) =>
+            (value?.trim().isEmpty ?? true) ? '請輸入 WhatsApp 電話號碼' : null,
+      ),
+      const SizedBox(height: 8),
+      OutlinedButton.icon(
+        onPressed: busy || wait > 0 ? null : sendCode,
+        icon: const Icon(Icons.sms_outlined),
+        label: Text(
+          wait > 0
+              ? '${reachedSendLimit ? '已達發送上限' : '重新發送'} · $countdown'
+              : challengeId == null
+              ? '發送 WhatsApp 驗證碼'
+              : '重新發送驗證碼',
+        ),
+      ),
+      if (sendError case final String message)
+        Padding(
+          padding: const EdgeInsets.only(top: 8),
+          child: Semantics(
+            liveRegion: true,
+            child: Text(
+              message,
+              style: TextStyle(color: Theme.of(context).colorScheme.error),
+            ),
+          ),
+        ),
+      if (challengeId != null) ...[
+        const Text('WhatsApp 驗證碼有效期為 10 分鐘。'),
+        const SizedBox(height: 8),
+        TextFormField(
+          controller: verificationCode,
+          enabled: !busy,
+          keyboardType: TextInputType.number,
+          autofillHints: const [AutofillHints.oneTimeCode],
+          decoration: const InputDecoration(labelText: '6 位驗證碼'),
+          validator: (value) => RegExp(r'^\d{6}$').hasMatch(value?.trim() ?? '')
+              ? null
+              : '請輸入 6 位驗證碼',
+        ),
+      ],
+    ];
+  }
+}
+
+class _AccountPage extends StatefulWidget {
+  const _AccountPage({required this.api, this.biometricLogin});
+
+  final Future<Json> Function(String path, [Json? data]) api;
+  final Future<String?> Function()? biometricLogin;
+
+  @override
+  State<_AccountPage> createState() => _AccountPageState();
+}
+
+class _AccountPageState extends State<_AccountPage>
+    with _WhatsAppVerification<_AccountPage> {
+  final form = GlobalKey<FormState>();
+  final username = TextEditingController();
+  final password = TextEditingController();
+  final confirmation = TextEditingController();
+  final name = TextEditingController();
+  bool registering = false;
+  bool obscurePassword = true;
+  bool acceptedTerms = true;
+  String? districtId;
+  String? error;
+
+  @override
+  void dispose() {
+    username.dispose();
+    password.dispose();
+    confirmation.dispose();
+    name.dispose();
+    super.dispose();
+  }
+
+  @override
+  Future<Json> requestWhatsAppCode(String number) =>
+      widget.api('auth/whatsapp-code', {'phone': number});
 
   Future<void> unlock() async {
     if (!acceptedTerms) {
@@ -182,8 +263,6 @@ class _AccountPageState extends State<_AccountPage> {
   @override
   Widget build(BuildContext context) {
     final action = registering ? '註冊' : '登入';
-    final wait = resendWait;
-    final countdown = '${wait ~/ 60}:${(wait % 60).toString().padLeft(2, '0')}';
     return Scaffold(
       appBar: AppBar(title: Text(action)),
       body: SafeArea(
@@ -314,69 +393,7 @@ class _AccountPageState extends State<_AccountPage> {
                         },
                       ),
                       const SizedBox(height: 12),
-                      TextFormField(
-                        controller: phone,
-                        enabled: !busy,
-                        keyboardType: TextInputType.phone,
-                        decoration: const InputDecoration(
-                          labelText: 'WhatsApp 電話號碼',
-                          hintText: '香港號碼或 +國際區號',
-                        ),
-                        onChanged: (_) {
-                          setState(() {
-                            sendError = null;
-                            if (codePhone != normalizedPhone()) {
-                              challengeId = null;
-                              verificationCode.clear();
-                            }
-                          });
-                        },
-                        validator: (value) => (value?.trim().isEmpty ?? true)
-                            ? '請輸入 WhatsApp 電話號碼'
-                            : null,
-                      ),
-                      const SizedBox(height: 8),
-                      OutlinedButton.icon(
-                        onPressed: busy || wait > 0 ? null : sendCode,
-                        icon: const Icon(Icons.sms_outlined),
-                        label: Text(
-                          wait > 0
-                              ? '${reachedSendLimit ? '已達發送上限' : '重新發送'} · $countdown'
-                              : challengeId == null
-                              ? '發送 WhatsApp 驗證碼'
-                              : '重新發送驗證碼',
-                        ),
-                      ),
-                      if (sendError case final String message)
-                        Padding(
-                          padding: const EdgeInsets.only(top: 8),
-                          child: Semantics(
-                            liveRegion: true,
-                            child: Text(
-                              message,
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.error,
-                              ),
-                            ),
-                          ),
-                        ),
-                      if (challengeId != null) ...[
-                        const Text('如符合註冊條件，你會收到 WhatsApp 驗證碼，有效期 10 分鐘。'),
-                        const SizedBox(height: 8),
-                        TextFormField(
-                          controller: verificationCode,
-                          enabled: !busy,
-                          keyboardType: TextInputType.number,
-                          autofillHints: const [AutofillHints.oneTimeCode],
-                          decoration: const InputDecoration(
-                            labelText: '6 位驗證碼',
-                          ),
-                          validator: (value) =>
-                              RegExp(r'^\d{6}$').hasMatch(value?.trim() ?? '')
-                              ? null
-                              : '請輸入 6 位驗證碼',
-                        ),
-                      ],
+                      ...whatsAppFields(),
                     ],
                     CheckboxListTile(
                       value: acceptedTerms,

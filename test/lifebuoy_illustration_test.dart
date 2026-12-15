@@ -4,85 +4,113 @@ import 'package:aieco_share/lightmesh.dart' show MeshMessage, MeshMessageBubble;
 import 'package:aieco_share/main.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
-  testWidgets('Sharing an exchange phone closes the focused form safely', (
-    tester,
-  ) async {
+  setUp(() {
     SharedPreferences.setMockInitialValues({});
-    await tester.pumpWidget(const LifebuoyApp());
-    await tester.runAsync(
-      () => precacheImage(
-        const AssetImage('assets/images/lifebuoy/launch.webp'),
-        tester.element(find.byType(LifebuoyHome)),
-      ),
-    );
-    await tester.pumpAndSettle();
-    final dynamic state = tester.state(find.byType(LifebuoyHome));
-    state.setState(() {
-      state.home = <String, dynamic>{
-        'account': <String, dynamic>{'id': 'me', 'name': '街坊甲'},
-        'exchanges': <Map<String, dynamic>>[
-          {
-            'id': 'trade',
-            'owner_id': 'me',
-            'proposer_id': 'other',
-            'state': 'reserved',
-            'owner_confirmed': 0,
-            'proposer_confirmed': 0,
-            'offered_title': '雨傘',
-            'wanted_title': '故事書',
-            'meeting': '公園',
-          },
-        ],
-      };
-    });
-    await tester.tap(find.text('交換').hitTestable());
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('我的交換'));
-    await tester.pumpAndSettle();
-
-    final share = find.widgetWithText(OutlinedButton, '分享電話／WhatsApp');
-    await tester.drag(
-      find.descendant(
-        of: find.byKey(const PageStorageKey('exchange-board')),
-        matching: find.byType(Scrollable),
-      ).first,
-      const Offset(0, -360),
-    );
-    await tester.pumpAndSettle();
-    await tester.tap(share);
-    await tester.pumpAndSettle();
-    await tester.binding.setSurfaceSize(const Size(360, 640));
-    addTearDown(() => tester.binding.setSurfaceSize(null));
-    tester.platformDispatcher.textScaleFactorTestValue = 1.3;
-    addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
-    final field = find.byType(TextFormField);
-    final result = ModalRoute.of(tester.element(field))!.popped;
-    await tester.enterText(field, '123');
-    await tester.pumpAndSettle();
-    final description = find.text('只會分享給這項交換的對方。交換完成或取消後會清除。');
-    final label = find.text('電話號碼');
-    final help = find.text('清空號碼並儲存即可停止分享。');
-    expect(
-      tester.getBottomLeft(description).dy,
-      lessThan(tester.getTopLeft(label).dy),
-    );
-    expect(tester.getBottomLeft(field).dy, lessThan(tester.getTopLeft(help).dy));
-    final save = find.widgetWithText(FilledButton, '儲存');
-    await tester.tap(save);
-    await tester.pumpAndSettle();
-    expect(find.text('請輸入 8 至 15 位數字，可加國際區號'), findsOneWidget);
-    await tester.enterText(field, '+852 9123 4567');
-    await tester.tap(save);
-    await tester.pump();
-    await tester.pumpAndSettle();
-    expect(await result, '+852 9123 4567');
-    expect(find.byType(AlertDialog), findsNothing);
-    expect(tester.takeException(), isNull);
+    FlutterSecureStorage.setMockInitialValues({});
   });
+
+  for (final sharedPhone in <String?>[null, '22334455']) {
+    testWidgets(
+      'Exchange phone can be edited with existing contact $sharedPhone',
+      (tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: LifebuoyHome(
+              fetchPublicBoard: () async => {
+                'posts': <Json>[],
+                'items': <Json>[],
+              },
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final dynamic state = tester.state(find.byType(LifebuoyHome));
+        state.setState(() {
+          state.home = <String, dynamic>{
+            'account': <String, dynamic>{
+              'id': 'me',
+              'name': '街坊甲',
+              'verified_whatsapp_phone': '+85291234567',
+            },
+            'exchanges': <Map<String, dynamic>>[
+              {
+                'id': 'trade',
+                'owner_id': 'me',
+                'proposer_id': 'other',
+                'state': 'reserved',
+                'owner_confirmed': 0,
+                'proposer_confirmed': 0,
+                'offered_title': '雨傘',
+                'wanted_title': '故事書',
+                'meeting': '公園',
+                'my_contact': sharedPhone,
+              },
+            ],
+          };
+        });
+        await tester.tap(find.text('交換').hitTestable());
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('我的交換'));
+        await tester.pumpAndSettle();
+
+        final share = find.widgetWithText(
+          OutlinedButton,
+          sharedPhone == null ? '分享電話／WhatsApp' : '修改電話',
+        );
+        await tester.drag(
+          find
+              .descendant(
+                of: find.byKey(const PageStorageKey('exchange-board')),
+                matching: find.byType(Scrollable),
+              )
+              .first,
+          const Offset(0, -360),
+        );
+        await tester.pumpAndSettle();
+        await tester.tap(share);
+        await tester.pumpAndSettle();
+        await tester.binding.setSurfaceSize(const Size(360, 640));
+        addTearDown(() => tester.binding.setSurfaceSize(null));
+        tester.platformDispatcher.textScaleFactorTestValue = 1.3;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        final field = find.byType(TextFormField);
+        expect(
+          tester.widget<TextFormField>(field).initialValue,
+          sharedPhone ?? '+85291234567',
+        );
+        final result = ModalRoute.of(tester.element(field))!.popped;
+        await tester.enterText(field, '123');
+        await tester.pumpAndSettle();
+        final description = find.text('只會分享給這項交換的對方。交換完成或取消後會清除。');
+        final label = find.text('電話號碼');
+        final help = find.text('清空號碼並儲存即可停止分享。');
+        expect(
+          tester.getBottomLeft(description).dy,
+          lessThan(tester.getTopLeft(label).dy),
+        );
+        expect(
+          tester.getBottomLeft(field).dy,
+          lessThan(tester.getTopLeft(help).dy),
+        );
+        final save = find.widgetWithText(FilledButton, '儲存');
+        await tester.tap(save);
+        await tester.pumpAndSettle();
+        expect(find.text('請輸入 8 至 15 位數字，可加國際區號'), findsOneWidget);
+        await tester.enterText(field, '+852 9123 4567');
+        await tester.tap(save);
+        await tester.pump();
+        await tester.pumpAndSettle();
+        expect(await result, '+852 9123 4567');
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(tester.takeException(), isNull);
+      },
+    );
+  }
 
   testWidgets('Blocking a listing author hides both types of listings', (
     tester,

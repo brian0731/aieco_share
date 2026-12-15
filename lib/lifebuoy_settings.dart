@@ -1,10 +1,15 @@
 part of 'main.dart';
 
 class _UserSettingsPage extends StatefulWidget {
-  const _UserSettingsPage({required this.account, required this.api});
+  const _UserSettingsPage({
+    required this.account,
+    required this.api,
+    required this.onWhatsAppVerified,
+  });
 
   final Json account;
   final Future<Json> Function(String path, [Json? data]) api;
+  final VoidCallback onWhatsAppVerified;
 
   @override
   State<_UserSettingsPage> createState() => _UserSettingsPageState();
@@ -20,6 +25,9 @@ class _UserSettingsPageState extends State<_UserSettingsPage> {
       ? widget.account['community_id'] as String
       : null;
   bool busy = false;
+  late bool whatsappVerified =
+      widget.account['whatsapp_verified'] == true ||
+      widget.account['whatsapp_verified'] == 1;
   String? error;
 
   @override
@@ -59,6 +67,16 @@ class _UserSettingsPageState extends State<_UserSettingsPage> {
           _AccountPasswordDialog(deleting: deleting, api: widget.api),
     );
     if (done == true && mounted) Navigator.pop(context, action);
+  }
+
+  Future<void> verifyWhatsApp() async {
+    final verified = await Navigator.of(context).push<bool>(
+      MaterialPageRoute(builder: (_) => _WhatsAppSettingsPage(api: widget.api)),
+    );
+    if (mounted && verified == true) {
+      setState(() => whatsappVerified = true);
+      widget.onWhatsAppVerified();
+    }
   }
 
   @override
@@ -127,6 +145,22 @@ class _UserSettingsPageState extends State<_UserSettingsPage> {
                 ),
                 const Divider(height: 32),
                 ListTile(
+                  leading: Icon(
+                    whatsappVerified ? Icons.check_circle : Icons.sms_outlined,
+                    color: whatsappVerified
+                        ? (Theme.of(context).brightness == Brightness.dark
+                              ? const Color(0xff81c784)
+                              : const Color(0xff2e7d32))
+                        : null,
+                  ),
+                  title: const Text('WhatsApp 驗證'),
+                  subtitle: Text(whatsappVerified ? '此帳號已驗證' : '尚未驗證 WhatsApp'),
+                  trailing: whatsappVerified
+                      ? null
+                      : const Icon(Icons.chevron_right),
+                  onTap: whatsappVerified || busy ? null : verifyWhatsApp,
+                ),
+                ListTile(
                   leading: const Icon(Icons.lock_outline),
                   title: const Text('更改密碼'),
                   trailing: const Icon(Icons.chevron_right),
@@ -149,6 +183,77 @@ class _UserSettingsPageState extends State<_UserSettingsPage> {
       ),
     );
   }
+}
+
+class _WhatsAppSettingsPage extends StatefulWidget {
+  const _WhatsAppSettingsPage({required this.api});
+
+  final Future<Json> Function(String path, [Json? data]) api;
+
+  @override
+  State<_WhatsAppSettingsPage> createState() => _WhatsAppSettingsPageState();
+}
+
+class _WhatsAppSettingsPageState extends State<_WhatsAppSettingsPage>
+    with _WhatsAppVerification<_WhatsAppSettingsPage> {
+  final form = GlobalKey<FormState>();
+
+  @override
+  Future<Json> requestWhatsAppCode(String number) =>
+      widget.api('account/whatsapp-code', {'phone': number});
+
+  Future<void> verify() async {
+    if (busy || challengeId == null || !form.currentState!.validate()) return;
+    setState(() {
+      busy = true;
+      sendError = null;
+    });
+    try {
+      final result = await widget.api('account/whatsapp-verify', {
+        'phone': normalizedPhone(),
+        'challenge_id': challengeId,
+        'verification_code': verificationCode.text.trim(),
+      });
+      if (result['whatsapp_verified'] != true) {
+        throw const FormatException('暫時無法完成 WhatsApp 驗證，請稍後再試');
+      }
+      if (mounted) Navigator.pop(context, true);
+    } catch (problem) {
+      if (mounted) {
+        setState(
+          () => sendError = problem is FormatException
+              ? problem.message
+              : '暫時無法完成 WhatsApp 驗證，請稍後再試',
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('驗證 WhatsApp')),
+    body: SafeArea(
+      child: Form(
+        key: form,
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            ...whatsAppFields(),
+            if (challengeId != null) ...[
+              const SizedBox(height: 16),
+              FilledButton(
+                onPressed: busy ? null : verify,
+                child: const Text('確認驗證'),
+              ),
+            ],
+            if (busy) const LinearProgressIndicator(),
+          ],
+        ),
+      ),
+    ),
+  );
 }
 
 class _AccountPasswordDialog extends StatefulWidget {

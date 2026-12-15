@@ -3,7 +3,7 @@ import { changeService, matchHelp, publishHelp, updateServiceContact } from '../
 import { changeExchange, proposeExchange, publishItem, updateExchangeContact } from '../../utils/exchange'
 import { changeRating, memberDirectory, memberReputations, reputation } from '../../utils/ratings'
 import { loginMember, loginRateLimit, registerMember } from '../../utils/member-auth'
-import { sendRegistrationCode } from '../../utils/whatsapp-verification'
+import { sendRegistrationCode, verifyMemberPhone } from '../../utils/whatsapp-verification'
 import { hongKongDistrictIds } from '../../utils/districts'
 import { adminDashboard, adminDisputeDistrictIds, adminMemberPage, adminMemberPhone, adminSectionPage } from '../../utils/admin-dashboard'
 import { adminExcelSheet, downloadAdminExcel, excelSheet } from '../../utils/admin-export'
@@ -73,6 +73,13 @@ export default defineEventHandler(async (event) => {
   }
   const actor = await authenticate(event, db)
   const community = actor.community_id
+  if (event.method === 'POST' && resource === 'account' && !action &&
+      (id === 'whatsapp-code' || id === 'whatsapp-verify')) {
+    loginRateLimit(event)
+    const input = await jsonInput(event)
+    if (id === 'whatsapp-code') return sendRegistrationCode(db, input, actor)
+    return verifyMemberPhone(db, actor, input)
+  }
   if (event.method === 'GET' && resource === 'members' && !action) {
     const query = getQuery(event)
     if (!id) return memberDirectory(db, actor, query)
@@ -115,16 +122,19 @@ export default defineEventHandler(async (event) => {
     const scope = districts.map(() => '?').join(',')
     const [[account], board, services, entries, members, exchanges, ratings, disputes] = await Promise.all([
       rows(db, `SELECT m.community_id,m.id,m.name,m.role,original.balance,
+        mc.verified_phone IS NOT NULL AS whatsapp_verified,
+        mc.verified_phone AS verified_whatsapp_phone,
         c.minutes - c.repaid_minutes AS opening_credit_remaining
         FROM members m JOIN members original
           ON original.community_id=COALESCE(m.origin_community_id,m.community_id) AND original.id=m.id
         LEFT JOIN time_opening_credits c
           ON (c.community_id,c.member_id)=(original.community_id,original.id) AND c.applied_at IS NOT NULL
+        LEFT JOIN member_credentials mc ON (mc.community_id,mc.member_id)=(m.community_id,m.id)
         WHERE m.community_id=? AND m.id=?`, [community, actor.id]),
       publicBoard(db, [...new Set([...hongKongDistrictIds, 'demo', community])]),
       rows(db, `SELECT s.*,p.title,p.area,p.kind AS post_kind,payer.name AS payer_name,provider.name AS provider_name,
         EXISTS(SELECT 1 FROM service_confirmation_locations loc
-          WHERE (loc.community_id,loc.service_id,loc.member_id)=(s.community_id,s.id,?)) AS my_location_saved,
+          WHERE (loc.community_id,loc.service_id,loc.member_id)=(s.community_id,s.id,?) AND loc.accuracy IS NOT NULL) AS my_location_saved,
         own_contact.phone AS my_contact,other_contact.phone AS partner_contact FROM services s JOIN help_posts p
         ON (p.community_id,p.id)=(s.community_id,s.post_id)
         JOIN members payer ON (payer.community_id,payer.id)=(s.community_id,s.payer_id)

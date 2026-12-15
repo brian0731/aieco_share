@@ -8,7 +8,7 @@ process.env.TWILIO_AUTH_TOKEN = 'test-token'
 process.env.TWILIO_WHATSAPP_FROM = '+85212345678'
 process.env.WHATSAPP_VERIFICATION_SECRET = 'test-only-secret-at-least-32-characters'
 globalThis.createError = ({ statusCode, statusMessage, data }) => Object.assign(new Error(statusMessage), { statusCode, data })
-const { phoneNumber, consumeRegistrationCode, sendRegistrationCode } = await createJiti(import.meta.url).import('../server/utils/whatsapp-verification.ts')
+const { phoneNumber, consumeRegistrationCode, sendRegistrationCode, verifyMemberPhone } = await createJiti(import.meta.url).import('../server/utils/whatsapp-verification.ts')
 const { registerMember } = await createJiti(import.meta.url).import('../server/utils/member-auth.ts')
 
 test('phone numbers and one-time codes are checked against the same phone and challenge', async () => {
@@ -132,4 +132,52 @@ test('a verified phone already bound to an account rolls registration back', asy
     phone: '9123 4567', challenge_id: challenge, verification_code: code,
   }), { statusCode: 409, message: 'verified_phone_taken' })
   assert.equal(rolledBack, true)
+})
+
+test('settings binds a verification code to its member and skips sending once verified', async t => {
+  const send = t.mock.method(globalThis, 'fetch', async () => new Response(null, { status: 201 }))
+  const actor = { community_id: 'hk-north', id: 'member', role: 'member' }
+  const other = { ...actor, id: 'other' }
+  let verifiedPhone = null
+  let saved
+  const connection = {
+    async beginTransaction() {},
+    async commit() {},
+    async rollback() {},
+    release() {},
+    async execute(sql, args) {
+      if (sql.includes('FROM members WHERE')) {
+        return [[{ ...actor, id: args[1], account_state: 'active', origin_community_id: null }]]
+      }
+      if (sql.startsWith('SELECT verified_phone')) return [[{ verified_phone: args[1] === actor.id ? verifiedPhone : null }]]
+      if (sql.startsWith('SELECT 1 AS present')) return [[]]
+      if (sql.includes('SELECT TIMESTAMPDIFF')) return [[{ cooldown: 0, window_remaining: 0, send_count: 0 }]]
+      if (sql.startsWith('UPDATE registration_verifications SET challenge_id')) {
+        saved = { challenge_id: args[0], code_hash: args[1], valid: 1, attempts: 0, consumed: 0 }
+      }
+      if (sql.startsWith('SELECT challenge_id')) return [[saved]]
+      if (sql.includes('attempts=attempts+1')) saved.attempts++
+      if (sql.includes('consumed=TRUE')) saved.consumed = 1
+      if (sql.startsWith('UPDATE member_credentials SET verified_phone')) {
+        assert.equal(args[2], actor.id)
+        verifiedPhone = args[0]
+      }
+      return [{}]
+    },
+  }
+  const db = { async getConnection() { return connection } }
+  const phone = '91234567'
+  const { challenge_id } = await sendRegistrationCode(db, { phone }, actor)
+  const verification_code = JSON.parse(send.mock.calls[0].arguments[1].body.get('ContentVariables'))['1']
+  const input = { phone, challenge_id, verification_code }
+  await assert.rejects(verifyMemberPhone(db, other, input), { statusCode: 400 })
+  assert.equal(await consumeRegistrationCode(connection, input), null)
+  assert.equal(saved.attempts, 2)
+  assert.deepEqual(await verifyMemberPhone(db, actor, input), { whatsapp_verified: true })
+  assert.equal(verifiedPhone, '+85291234567')
+  assert.equal(saved.consumed, 1)
+  assert.deepEqual(await sendRegistrationCode(db, { phone: '98765432' }, actor), { whatsapp_verified: true })
+  assert.deepEqual(await verifyMemberPhone(db, actor, { phone: '98765432' }), { whatsapp_verified: true })
+  assert.equal(verifiedPhone, '+85291234567')
+  assert.equal(send.mock.callCount(), 1)
 })

@@ -120,18 +120,38 @@ test('Nitro and InnoDB time bank', { timeout: 60_000 }, async t => {
     assert.match(JSON.stringify(absent), /confirmation_location_required/)
     await request(payer, `services/${id}/location`, { ...agreement, location: payerLocation })
     assert.equal(await savedCount(), 2)
-    await request(payer, url, agreement)
-    const nearby = await request(provider, url, agreement, 409)
-    assert.match(JSON.stringify(nearby), /confirmation_locations_too_close/)
+    for (const actor of [payer, provider]) {
+      const nearby = await request(actor, url, agreement, 409)
+      assert.equal(nearby.statusMessage, 'confirmation_locations_too_close')
+    }
+    await request(provider, `services/${id}/location`, {
+      ...agreement, location: { ...location, latitude: 22.3002, captured_at: Date.now() },
+    })
+    for (const actor of [provider, payer]) {
+      const uncertain = await request(actor, url, agreement, 409)
+      assert.equal(uncertain.statusMessage, 'confirmation_distance_uncertain')
+    }
+    assert.equal((await request(payer, 'home')).services.find(service => service.id === id).payer_confirmed, 0)
     assert.deepEqual(await entries(id), [])
     await request(provider, `services/${id}/cancel`, {})
     assert.equal(await savedCount(), 0)
     const capturedAt = Date.now()
     const newMatch = await request(provider, `posts/${id}/match`, { ...agreement, location: { ...location, latitude: 22.3002, captured_at: capturedAt } })
-    await request(payer, `services/${newMatch.id}/agree`, { ...agreement, location: { ...payerLocation, captured_at: capturedAt } })
+    await request(payer, `services/${newMatch.id}/agree`, { ...agreement, location: { ...location, captured_at: capturedAt } })
     const confirm = `services/${newMatch.id}/confirm`
+    await db.execute('UPDATE service_confirmation_locations SET accuracy=NULL WHERE community_id=? AND service_id=? AND member_id=?',
+      [community, newMatch.id, provider])
+    const missing = await request(payer, confirm, agreement, 409)
+    assert.equal(missing.statusMessage, 'partner_confirmation_location_required')
+    const refreshLocation = `services/${newMatch.id}/location`
+    const newProviderLocation = { ...location, latitude: 22.3002 }
+    await request(provider, refreshLocation, { ...agreement, location: { ...newProviderLocation, captured_at: Date.now() } })
     await request(payer, confirm, agreement)
-    const finished = await request(provider, confirm, agreement)
+    await request(payer, refreshLocation, { ...agreement, location: { ...location, captured_at: Date.now() } })
+    const waiting = await request(provider, confirm, agreement)
+    assert.equal(waiting.state, 'pending')
+    assert.deepEqual(await entries(newMatch.id), [])
+    const finished = await request(payer, confirm, agreement)
     assert.equal(finished.state, 'settled')
     assert.deepEqual(await entries(newMatch.id), [-30, 30])
     assert.equal(await savedCount(newMatch.id), 0)
