@@ -112,6 +112,60 @@ void main() {
     );
   }
 
+  testWidgets('Update location fills the service card action area', (
+    tester,
+  ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 720);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LifebuoyHome(
+          fetchPublicBoard: () async => {'posts': <Json>[], 'items': <Json>[]},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final dynamic state = tester.state(find.byType(LifebuoyHome));
+    state.setState(() {
+      state.home = <String, dynamic>{
+        'account': {'id': 'me', 'name': '街坊甲', 'balance': 60},
+        'services': <Json>[
+          {
+            'id': 'service',
+            'title': '定位驗收',
+            'payer_id': 'me',
+            'provider_id': 'other',
+            'state': 'pending',
+            'minutes': 10,
+            'my_location_saved': 1,
+          },
+        ],
+      };
+    });
+    await tester.tap(find.text('時間銀行'));
+    await tester.pumpAndSettle();
+
+    final update = find.widgetWithText(OutlinedButton, '更新定位');
+    final share = find.widgetWithText(OutlinedButton, '分享電話／WhatsApp');
+    await tester.scrollUntilVisible(
+      share,
+      150,
+      scrollable: find
+          .descendant(
+            of: find.byKey(const PageStorageKey('time-bank')),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    final updateRect = tester.getRect(update);
+    final shareRect = tester.getRect(share);
+    expect(updateRect.left, closeTo(shareRect.left, 0.01));
+    expect(updateRect.right, closeTo(shareRect.right, 0.01));
+    expect(updateRect.bottom, lessThan(shareRect.top));
+  });
+
   testWidgets('Blocking a listing author hides both types of listings', (
     tester,
   ) async {

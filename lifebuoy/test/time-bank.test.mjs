@@ -105,9 +105,9 @@ test('Nitro and InnoDB time bank', { timeout: 60_000 }, async t => {
     const payer = 'location-payer'
     const provider = 'location-provider'
     await request(payer, 'posts', { id, kind: 'request', title: '定位驗收', area: '驗收區', ...agreement })
-    const location = { latitude: 22.3, longitude: 114.1, accuracy: 3, captured_at: Date.now() }
+    const location = { latitude: 22.3, longitude: 114.1, accuracy: 1, captured_at: Date.now() }
     const payerLocation = { ...location, accuracy: 45 }
-    const providerLocation = { ...location, latitude: 22.30005 }
+    const providerLocation = { ...location, latitude: 22.30004 }
     await request(provider, `posts/${id}/match`, { ...agreement, location: providerLocation })
     const savedCount = async (serviceId = id) => {
       const [[{ count }]] = await db.execute('SELECT COUNT(*) AS count FROM service_confirmation_locations WHERE community_id=? AND service_id=?', [community, serviceId])
@@ -136,7 +136,9 @@ test('Nitro and InnoDB time bank', { timeout: 60_000 }, async t => {
     await request(provider, `services/${id}/cancel`, {})
     assert.equal(await savedCount(), 0)
     const capturedAt = Date.now()
-    const newMatch = await request(provider, `posts/${id}/match`, { ...agreement, location: { ...location, latitude: 22.3002, captured_at: capturedAt } })
+    // The measured distance is about 8.9 m, or 6.9 m after both accuracy margins.
+    const newProviderLocation = { ...location, latitude: 22.30008 }
+    const newMatch = await request(provider, `posts/${id}/match`, { ...agreement, location: { ...newProviderLocation, captured_at: capturedAt } })
     await request(payer, `services/${newMatch.id}/agree`, { ...agreement, location: { ...location, captured_at: capturedAt } })
     const confirm = `services/${newMatch.id}/confirm`
     await db.execute('UPDATE service_confirmation_locations SET accuracy=NULL WHERE community_id=? AND service_id=? AND member_id=?',
@@ -144,7 +146,6 @@ test('Nitro and InnoDB time bank', { timeout: 60_000 }, async t => {
     const missing = await request(payer, confirm, agreement, 409)
     assert.equal(missing.statusMessage, 'partner_confirmation_location_required')
     const refreshLocation = `services/${newMatch.id}/location`
-    const newProviderLocation = { ...location, latitude: 22.3002 }
     await request(provider, refreshLocation, { ...agreement, location: { ...newProviderLocation, captured_at: Date.now() } })
     await request(payer, confirm, agreement)
     await request(payer, refreshLocation, { ...agreement, location: { ...location, captured_at: Date.now() } })

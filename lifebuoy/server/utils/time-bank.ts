@@ -28,6 +28,7 @@ export type Service = {
 type Input = Record<string, unknown>
 type Coordinates = { latitude: number; longitude: number }
 type SavedLocation = Coordinates & { member_id: string; accuracy: number | null }
+const minimumConfirmationDistanceMeters = 5
 
 function confirmationCoordinates(input: unknown): Coordinates & { accuracy: number } {
   if (!input || typeof input !== 'object') fail(400, 'confirmation_location_required')
@@ -277,8 +278,10 @@ export async function changeService(db: PoolConnection, actor: Actor, id: string
       const partner = locations.find(row => row.member_id === (payer ? service.provider_id : service.payer_id))
       if (partner?.accuracy == null) fail(409, 'partner_confirmation_location_required')
       const distance = confirmationDistance(location, partner)
-      if (distance <= 10) fail(409, 'confirmation_locations_too_close')
-      if (distance - location.accuracy - partner.accuracy <= 10) fail(409, 'confirmation_distance_uncertain')
+      if (distance <= minimumConfirmationDistanceMeters) fail(409, 'confirmation_locations_too_close')
+      if (distance - location.accuracy - partner.accuracy <= minimumConfirmationDistanceMeters) {
+        fail(409, 'confirmation_distance_uncertain')
+      }
     }
     await db.execute(`UPDATE services SET ${field}=1 WHERE community_id=? AND id=?`, [community, id])
     if (partnerConfirmed) {

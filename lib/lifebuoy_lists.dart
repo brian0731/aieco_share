@@ -778,16 +778,31 @@ extension _LifebuoyLists on _LifebuoyHomeState {
     }
 
     final Position position;
+    final requestStartedAt = DateTime.now();
     try {
-      position = await Geolocator.getPositionStream(
-        locationSettings: const LocationSettings(accuracy: LocationAccuracy.best),
-      ).where((position) {
-        final age = DateTime.now().difference(position.timestamp).abs();
-        return position.isMocked ||
-            (position.accuracy > 0 && position.accuracy <= 100 && age <= const Duration(seconds: 60));
-      }).timeout(const Duration(seconds: 20)).first;
+      position =
+          await Geolocator.getPositionStream(
+                locationSettings: const LocationSettings(
+                  accuracy: LocationAccuracy.bestForNavigation,
+                  distanceFilter: 0,
+                  timeLimit: Duration(seconds: 30),
+                ),
+              )
+              .where((position) {
+                final age = DateTime.now().difference(position.timestamp);
+                return position.isMocked ||
+                    (position.accuracy > 0 &&
+                        position.accuracy <= 20 &&
+                        !age.isNegative &&
+                        age <= const Duration(seconds: 15) &&
+                        !position.timestamp.isBefore(
+                          requestStartedAt.subtract(const Duration(seconds: 2)),
+                        ));
+              })
+              .timeout(const Duration(seconds: 30))
+              .first;
     } on TimeoutException {
-      throw const FormatException('暫時未能取得可用定位，請移近窗邊或到空曠位置再試。');
+      throw const FormatException('暫時未能取得清晰定位。請開啟精確定位、移到戶外或窗邊，等定位穩定後再試。');
     }
     if (position.isMocked) {
       throw const FormatException('請關閉模擬定位後再試。');
@@ -800,9 +815,15 @@ extension _LifebuoyLists on _LifebuoyHomeState {
     };
   }
 
-  Future<void> submitServiceAction(Json service, String action, {required bool free}) async {
+  Future<void> submitServiceAction(
+    Json service,
+    String action, {
+    required bool free,
+  }) async {
     final data = <String, dynamic>{'minutes': service['minutes']};
-    final saved = service['my_location_saved'] == true || service['my_location_saved'] == 1;
+    final saved =
+        service['my_location_saved'] == true ||
+        service['my_location_saved'] == 1;
     if (!free && (!saved || action == 'location')) {
       data['location'] = await timeBankLocation();
     }
@@ -819,7 +840,9 @@ extension _LifebuoyLists on _LifebuoyHomeState {
     final mine =
         service['${side}_$step'] == 1 || service['${side}_$step'] == true;
     final pending = serviceIsActive(service);
-    final locationSaved = service['my_location_saved'] == true || service['my_location_saved'] == 1;
+    final locationSaved =
+        service['my_location_saved'] == true ||
+        service['my_location_saved'] == 1;
     final needsLocation = pending && !free && !locationSaved;
     final action = switch (state) {
       _ when needsLocation && (state == 'pending' || mine) => 'location',
@@ -834,11 +857,18 @@ extension _LifebuoyLists on _LifebuoyHomeState {
       'reversed' => '已更正',
       _ => '已取消',
     };
-    final amount = free ? '免費 · 不涉及時間' : _signedMinutes(service['minutes'], credit: !payer);
+    final amount = free
+        ? '免費 · 不涉及時間'
+        : _signedMinutes(service['minutes'], credit: !payer);
     final partner = service[payer ? 'provider_name' : 'payer_name'] as String?;
     return _ListCard(
       icon: payer ? Icons.north_east : Icons.south_west,
-      label: '${free ? '免費求助' : payer ? '找支援' : '提供協助'} · $status',
+      label:
+          '${free
+              ? '免費求助'
+              : payer
+              ? '找支援'
+              : '提供協助'} · $status',
       title: service['title'].toString(),
       details: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -861,10 +891,11 @@ extension _LifebuoyLists on _LifebuoyHomeState {
             Text(free ? amount : '原定 $amount')
           else
             _Amount(pending && !free ? '預計 $amount' : amount, credit: !payer),
-          if (state == 'pending' && free)
-            const Text('雙方確認後完成服務，不會增減時間'),
+          if (state == 'pending' && free) const Text('雙方確認後完成服務，不會增減時間'),
           if (pending && !free)
-            Text(locationSaved ? '已儲存你的定位。確認完成時會比對雙方距離。' : '請先補交定位，供確認完成時比對距離。'),
+            Text(
+              locationSaved ? '已儲存你的定位。確認完成時會比對雙方距離。' : '請先補交定位，供確認完成時比對距離。',
+            ),
           if (pending) ...[
             const SizedBox(height: 8),
             Text(
@@ -896,7 +927,13 @@ extension _LifebuoyLists on _LifebuoyHomeState {
                         : FilledButton(
                             onPressed: busy
                                 ? null
-                                : () => run(() => submitServiceAction(service, action, free: free)),
+                                : () => run(
+                                    () => submitServiceAction(
+                                      service,
+                                      action,
+                                      free: free,
+                                    ),
+                                  ),
                             child: Text(switch (action) {
                               'confirm' => '確認完成',
                               'location' => '補交定位',
@@ -906,16 +943,25 @@ extension _LifebuoyLists on _LifebuoyHomeState {
                   ),
                 if (pending) ...[
                   const SizedBox(height: 8),
-                  if (!free && locationSaved)
-                    OutlinedButton.icon(
-                      onPressed: busy
-                          ? null
-                          : () => run(() => submitServiceAction(
-                                service, 'location', free: false,
-                              )),
-                      icon: const Icon(Icons.my_location, size: 18),
-                      label: const Text('更新定位'),
+                  if (!free && locationSaved) ...[
+                    SizedBox(
+                      width: double.infinity,
+                      child: OutlinedButton.icon(
+                        onPressed: busy
+                            ? null
+                            : () => run(
+                                () => submitServiceAction(
+                                  service,
+                                  'location',
+                                  free: false,
+                                ),
+                              ),
+                        icon: const Icon(Icons.my_location, size: 18),
+                        label: const Text('更新定位'),
+                      ),
                     ),
+                    const SizedBox(height: 8),
+                  ],
                   contactActions(service, resource: 'services'),
                 ],
                 tradeActions('services', service),

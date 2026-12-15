@@ -452,7 +452,10 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
           throw const _BlockedContentException();
         }
         if (response.statusCode == 401 &&
-            const {'invalid_token', 'token_required'}.contains(result['statusMessage']) &&
+            const {
+              'invalid_token',
+              'token_required',
+            }.contains(result['statusMessage']) &&
             session != null &&
             session == activeToken) {
           await endLocalSession();
@@ -461,12 +464,14 @@ class _LifebuoyHomeState extends State<LifebuoyHome> {
         throw FormatException(switch (result['statusMessage']) {
           'insufficient_balance' => '付款方可用時間不足，這筆服務尚未入帳。',
           'match_insufficient_balance' => '付款方的可用時間不足，未能配對此服務。請先增加可用時間。',
-          'confirmation_location_required' || 'confirmation_location_inaccurate' || 'confirmation_location_stale' =>
-            '未能核對你的定位，請在服務紀錄補交定位後再試。',
-          'partner_confirmation_location_stale' || 'partner_confirmation_location_required' =>
-            '對方尚未儲存定位，請對方在服務紀錄補交定位。',
-          'confirmation_locations_too_close' => '雙方定位距離在 10 米內，這筆服務不能轉帳。',
-          'confirmation_distance_uncertain' => '定位誤差太大，未能確認雙方相距超過 10 米。請雙方更新定位後再試。',
+          'confirmation_location_required' ||
+          'confirmation_location_inaccurate' ||
+          'confirmation_location_stale' => '未能核對你的定位，請在服務紀錄補交定位後再試。',
+          'partner_confirmation_location_stale' ||
+          'partner_confirmation_location_required' => '對方尚未儲存定位，請對方在服務紀錄補交定位。',
+          'confirmation_locations_too_close' => '雙方定位距離為 5 米或以內，這筆服務不能轉帳。',
+          'confirmation_distance_uncertain' =>
+            '目前定位不夠清晰，系統不能確認服務地點。請雙方移到戶外或窗邊更新定位後再試。',
           'invalid_verification_phone' => '請輸入有效 WhatsApp 電話號碼。香港號碼可輸入 8 位數字。',
           'invalid_verification_code' => '驗證碼無效、已過期或嘗試次數過多，請重新取得驗證碼。',
           'verification_rate_limited' => '請稍後再取得驗證碼。',
